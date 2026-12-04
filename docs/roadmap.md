@@ -1,0 +1,55 @@
+# Roadmap
+
+El roadmap describe intención, no compromiso de fechas. Cada fase requiere objetivos,
+criterios de aceptación y aprobación del propietario antes de avanzar.
+
+## Fase 0 — Infraestructura de desarrollo
+
+Alcance de esta tarea:
+
+- Estructura modular y paquete instalable con diseño `src`.
+- uv, Python 3.11 de referencia y archivo de bloqueo.
+- Configuración validada y `.env.example` sin secretos.
+- Comprobación mínima de SQLite.
+- Dockerfile, Compose y persistencia local.
+- Ruff, mypy, pytest y workflow de CI.
+- Documentación inicial y commit local si la identidad Git está disponible.
+
+Quedan explícitamente fuera los agentes, la simulación y los proveedores de modelos.
+
+## Fase 1 — Contratos del dominio y trazabilidad
+
+- Definir modelos Pydantic para mundo, eventos, acciones y aprobaciones.
+- Diseñar esquema y estrategia de migraciones SQLite.
+- Establecer identificadores, reloj de simulación y semillas reproducibles.
+- Definir formato de auditoría para objetivos, decisiones y aprobaciones humanas.
+- Probar invariantes antes de incorporar comportamiento de agentes.
+
+## Fase 2 — Orquestación mínima y primeros Kamis
+
+- Diseñar contratos de entrada/salida de Kami Sama, Naturaleza y Orden.
+- Crear un grafo LangGraph pequeño con puntos explícitos de aprobación.
+- Seleccionar un proveedor mediante una interfaz y mantener pruebas sin red.
+- Implementar memoria mínima y políticas de manejo de errores.
+- Evaluar coherencia, seguridad y coste antes de ampliar capacidades.
+
+## Fase 3 — Mundo persistente y simulación Python
+
+- Implementar una fachada de simulación y un motor inicial medible.
+- Añadir ciclo de eventos, persistencia transaccional y recuperación.
+- Incorporar ecosistemas y reglas únicamente tras definir sus invariantes.
+- Crear experimentos reproducibles y métricas de corrección y rendimiento.
+
+## Fase 4 — Evaluación del motor Rust
+
+- Perfilar el motor Python para identificar cuellos de botella reales.
+- Definir una FFI estable y criterios de equivalencia entre implementaciones.
+- Evaluar PyO3/maturin y añadir un crate separado solo si se justifica.
+- Automatizar builds para plataformas objetivo y pruebas de regresión diferencial.
+
+## Fase 5 — Operación y expansión
+
+- Añadir runtime persistente, healthchecks y observabilidad cuando sean necesarios.
+- Definir respaldos, restauración, retención y migración de mundos.
+- Revisar escalado y servicios externos únicamente a partir de necesidades medidas.
+- Mantener revisión humana para decisiones irreversibles o de alto impacto.

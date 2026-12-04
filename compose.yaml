@@ -1,0 +1,26 @@
+name: pantheon
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pantheon:dev
+    environment:
+      PANTHEON_ENV: ${PANTHEON_ENV:-development}
+      PANTHEON_LOG_LEVEL: ${PANTHEON_LOG_LEVEL:-INFO}
+      PANTHEON_DATA_DIR: /app/data
+      PANTHEON_LOG_DIR: /app/logs
+      PANTHEON_SQLITE_PATH: /app/data/pantheon.db
+    volumes:
+      - pantheon-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: "no"
+
+volumes:
+  pantheon-data:
