@@ -1,90 +1,136 @@
-# Arquitectura prevista
+# Arquitectura de PANTHEON
 
 ## Objetivo y límites actuales
 
-PANTHEON se diseñará como un sistema multiagente para mundos virtuales persistentes. Esta
-fase establece fronteras de módulos, gestión reproducible de dependencias, validación de
-configuración, persistencia SQLite mínima y una ruta de ejecución local y en contenedor.
+PANTHEON se diseñará como un sistema multiagente para mundos virtuales persistentes. La Fase 1
+proporciona un núcleo de dominio independiente del universo, contratos explícitos, acciones
+genéricas y trazabilidad SQLite. No contiene agentes, orquestación LangGraph, proveedores,
+memoria de agentes, simulación ni reglas ecológicas.
 
-No existe todavía lógica de negocio, comportamiento de agentes, grafos LangGraph, modelos del
-mundo, memoria, integración con proveedores ni motor de simulación.
+La fantasía será un caso de uso posterior; ningún modelo del núcleo depende de ella.
 
 ## Estado de los componentes
 
-| Componente | Responsabilidad prevista | Estado |
+| Componente | Responsabilidad | Estado |
 | --- | --- | --- |
-| `common` | Configuración validada y diagnóstico del entorno | Implementación mínima verificable |
-| `agents` | Kami Sama, Naturaleza y Orden | Solo namespace; no implementado |
-| `orchestration` | Grafos, transiciones y políticas de coordinación | Reservado para LangGraph |
-| `world` | Contratos y operaciones del mundo persistente | No implementado |
-| `memory` | Memoria de agentes y del mundo | No implementado |
-| `providers` | Adaptadores intercambiables de modelos | Sin proveedor seleccionado |
-| `simulation` | Fachada estable para el motor de simulación | No implementado |
-| SQLite | Persistencia inicial | Solo comprobación de conexión y consulta |
-| Docker | Entorno reproducible de ejecución | Servicio CLI de corta duración |
-| CI | Calidad, pruebas y ejecución del contenedor | Workflow preparado |
+| `common` | Configuración y diagnóstico del entorno | Implementado |
+| `world.models` | Mundos, estados, entidades, eventos y auditoría | Implementado |
+| `world.actions` | Acciones discriminadas y ejecutor puro de entidades | Implementado |
+| `world.service` | Validación de propuestas, decisiones y ejecuciones | Implementado |
+| `world.repository` | Puerto de persistencia propiedad del dominio | Implementado |
+| `memory.sqlite` | Adaptador SQLite, migraciones, historial y transacciones | Implementado |
+| `agents` | Kami Sama, Naturaleza y Orden | No implementado |
+| `orchestration` | Grafos y políticas de coordinación | Reservado; sin LangGraph |
+| `providers` | Adaptadores de modelos | Sin proveedor seleccionado |
+| `simulation` | Fachada del motor de simulación | No implementado |
+| Docker | Ejecución reproducible del diagnóstico | Verificado |
+| CI | Calidad, pruebas y contenedor | Workflow preparado |
 
-## Vista lógica futura
+## Dependencias entre módulos
 
 ```text
-Objetivos y aprobaciones del propietario
-                    │
-                    ▼
-        Orquestación con LangGraph
-          ┌─────────┼─────────┐
-          ▼         ▼         ▼
-      Kami Sama   Naturaleza   Orden
-          └─────────┼─────────┘
-                    ▼
-        Contratos Pydantic del mundo
-                    │
-          ┌─────────┴─────────┐
-          ▼                   ▼
-   Fachada de simulación     Memoria
-          │                   │
-          ▼                   ▼
-   Motor Python/Rust       SQLite inicial
+                 pantheon.world
+          ┌──────────────┼──────────────┐
+          │              │              │
+       models         actions        service
+          │              │              │
+          └──────────────┴──────┬───────┘
+                                ▼
+                     WorldRepository (puerto)
+                                ▲
+                                │ implementa
+                     pantheon.memory.sqlite
 ```
 
-Los proveedores de modelos quedarán detrás de adaptadores en `providers`; los agentes no
-deberán depender directamente del SDK de un proveedor. Las decisiones importantes deberán
-representarse como acciones explícitas y auditables sujetas a aprobación, no como efectos
-ocultos en prompts.
+- `world` no importa `memory`, SQLite, LangGraph ni SDK de proveedores.
+- `WorldService` coordina casos de uso y depende del puerto `WorldRepository`.
+- `EntityActionExecutor` es puro: recibe un estado y produce otro estado más eventos.
+- El adaptador SQLite traduce filas a modelos Pydantic y no contiene reglas de aprobación.
+- `common` solo contiene capacidades compartidas de infraestructura.
+- `agents` y `orchestration` deberán usar los contratos públicos sin mutar el estado por otra vía.
 
-## Fronteras y dependencias
+## Modelo de cambio y trazabilidad
 
-- `world` definirá contratos independientes de frameworks de agentes.
-- `simulation` consumirá esos contratos y expondrá operaciones deterministas cuando sea
-  posible.
-- `agents` propondrá acciones usando interfaces, sin acceder directamente a infraestructura.
-- `orchestration` coordinará el flujo y las aprobaciones mediante LangGraph.
-- `memory` y los adaptadores de persistencia implementarán puertos definidos por el dominio.
-- `common` solo contendrá capacidades compartidas; no debe convertirse en un contenedor de
-  lógica del dominio.
+```text
+Propuesta sobre versión N
+          │
+          ▼
+Evaluaciones registradas
+          │
+          ▼
+Decisión final aprobada o rechazada
+          │
+          ▼
+Revalidar mundo, N, evaluaciones, decisión y duplicados
+          │
+          ▼
+Transición pura: estado N → estado N+1 + eventos
+          │
+          ▼
+COMMIT atómico de estado, ejecución, eventos y decisión
+```
 
-Estas reglas son intenciones arquitectónicas para fases posteriores, no módulos ya
-implementados.
+Una propuesta no contiene métodos de ejecución ni referencias a repositorios. Cada ejecución
+exitosa conserva los snapshots anterior y posterior, la decisión y los eventos causales. La
+versión empieza en `0` y las acciones genéricas no avanzan el ciclo de simulación.
+
+El detalle de los contratos, reglas y un ejemplo completo está en `docs/domain.md`.
+
+## Acciones implementadas
+
+- Crear una entidad con identificador único.
+- Fusionar cambios permitidos en `Entity.attributes`.
+- Eliminar una entidad existente del estado actual.
+
+Las tres usan parámetros discriminados y validación Pydantic. El borrado no elimina la
+evidencia histórica: la entidad permanece en eventos y snapshots de ejecuciones anteriores.
 
 ## Persistencia
 
-SQLite se selecciona para la primera iteración por su bajo coste operativo. Actualmente solo
-se valida que el archivo pueda abrirse y responder a `SELECT 1`. Antes de almacenar mundos se
-deberán decidir migraciones, esquema, transacciones, concurrencia, respaldos y políticas de
-retención. No se añade PostgreSQL, Redis ni un broker sin una necesidad demostrada.
+`SQLiteWorldRepository` implementa el puerto del dominio sin ORM. El esquema actual se
+normaliza en `worlds`, `world_states`, `entities` y `resources`. Las tablas `proposals`,
+`evaluations`, `decisions`, `executions` y `world_events` proporcionan auditoría.
 
-## Preparación para Rust
+Los snapshots JSON de ejecuciones son evidencia inmutable. No sustituyen al estado actual
+estructurado usado para validar acciones. `PRAGMA user_version` registra la versión del
+esquema; las migraciones se ejecutan al abrir el repositorio.
 
-El código Python futuro accederá al motor mediante una fachada estable en
-`pantheon.simulation`. Una fase posterior podrá añadir un crate independiente, por ejemplo
-`crates/pantheon_engine/`, y compilar una extensión con PyO3/maturin tras evaluar esas
-herramientas. La fachada mantendrá aislados los agentes y la orquestación frente al lenguaje
-de implementación, evitando una reconstrucción del repositorio.
+### Integridad y concurrencia
 
-No se han añadido Rust, PyO3 ni maturin a las dependencias actuales.
+- `BEGIN IMMEDIATE` serializa escritores en una base SQLite.
+- `base_world_version` implementa control optimista.
+- La actualización `WHERE state_version = expected_version` evita confirmar estados obsoletos.
+- `UNIQUE(proposal_id)` impide decisiones y ejecuciones duplicadas.
+- Cualquier error revierte el estado, los eventos, la ejecución y el enlace de decisión.
+- Las ejecuciones se ordenan por versión resultante para conservar orden causal aunque varias
+  marcas UTC sean idénticas.
+
+Esto coordina conexiones a una misma base SQLite; no es consenso distribuido ni escritura
+multi-nodo.
+
+## Consulta del historial
+
+`WorldService.get_history(world_id)` devuelve el mundo, estado actual, propuestas,
+evaluaciones, decisiones, ejecuciones y eventos. Las consultas específicas del repositorio
+permiten recuperar entidades y registros individuales.
+
+Actualmente el historial combina varias consultas sin un snapshot de lectura global. Los
+intentos fallidos se revierten y no se persisten como ejecuciones; ambas limitaciones están
+registradas en `docs/domain.md`.
+
+## Preparación para fases posteriores
+
+Los futuros agentes deberán producir propuestas y evaluaciones mediante interfaces, nunca
+modificar tablas directamente. LangGraph podrá orquestar `WorldService` sin entrar en el
+dominio. La selección de proveedores permanece aislada en `providers`.
+
+El motor Python o Rust futuro se accederá mediante `pantheon.simulation`. Una extensión Rust
+podrá vivir en un crate separado tras evaluar PyO3/maturin; no se han añadido esas herramientas.
 
 ## Despliegue y ejecución
 
-La misma configuración basada en variables funciona dentro y fuera de Docker. La imagen usa
-Python 3.11, dependencias bloqueadas, usuario no root, raíz de solo lectura y un volumen
-específico para datos. El proceso actual es un diagnóstico que termina; cuando exista un
-servicio persistente se definirán healthcheck, ciclo de vida y observabilidad apropiados.
+El diagnóstico `python -m pantheon` sigue siendo un proceso de corta duración y no inicializa
+el repositorio del dominio. El ejemplo `scripts/domain_example.py` ejecuta el flujo completo
+en una base temporal. La imagen usa Python 3.11, dependencias bloqueadas, usuario no root,
+raíz de solo lectura y volumen para `/app/data`. Un futuro runtime persistente requerirá
+healthcheck, ciclo de vida y observabilidad.

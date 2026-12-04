@@ -90,3 +90,77 @@ Las decisiones se registran en formato ADR simplificado. Fecha inicial: 2026-12-
 - **Motivo:** separar datos generados y utilizar las convenciones nativas de Docker/Compose
   sin duplicar archivos.
 - **Consecuencias:** los datos y logs locales se excluyen de Git y del contexto Docker.
+
+## ADR-011: contratos Pydantic estrictos y UTC
+
+- **Estado:** aceptada.
+- **Decisión:** usar modelos inmutables por asignación, `extra="forbid"`, UUID y fechas
+  conscientes de zona horaria normalizadas a UTC. Los puntos de extensión usan `JsonValue`.
+- **Motivo:** validar límites explícitos sin depender de un universo concreto ni convertir
+  entidades y eventos en descripciones libres.
+- **Consecuencias:** las fechas naive se rechazan. Las nuevas acciones producen modelos
+  nuevos en lugar de mutar propuestas o snapshots.
+
+## ADR-012: acciones como unión discriminada
+
+- **Estado:** aceptada.
+- **Decisión:** representar `ActionProposal.action` como unión de `entity.create`,
+  `entity.update_attributes` y `entity.delete`, en lugar de un tipo más un diccionario sin
+  esquema. La creación usa `EntityDraft` sin mundo ni timestamps de ejecución.
+- **Motivo:** validar parámetros estructuralmente al recibir la propuesta y mantener un
+  ejecutor controlado y puro.
+- **Consecuencias:** añadir una acción requiere un contrato explícito y su implementación.
+  Las acciones genéricas incrementan la versión, pero no el ciclo.
+
+## ADR-013: una decisión final y evaluaciones completas
+
+- **Estado:** aceptada.
+- **Decisión:** permitir una única decisión final por propuesta. Toda decisión debe incluir
+  todas las evaluaciones registradas; una aprobación exige que todas tengan resultado `pass`.
+  No se admiten evaluaciones posteriores a la decisión.
+- **Motivo:** evitar aprobaciones que omitan evaluaciones desfavorables y mantener un flujo
+  pequeño y auditable.
+- **Consecuencias:** una reconsideración requerirá una propuesta nueva. Los sistemas de
+  votación o consenso más complejos quedan fuera de esta fase.
+
+## ADR-014: puerto del dominio y SQLite normalizado
+
+- **Estado:** aceptada; completa ADR-006.
+- **Decisión:** definir `WorldRepository` en `world` e implementar `SQLiteWorldRepository`
+  en `memory`, sin ORM. Normalizar el estado actual y guardar snapshots JSON solamente como
+  evidencia de ejecuciones. Versionar el esquema con `PRAGMA user_version`.
+- **Motivo:** separar dominio y almacenamiento, permitir sustituir SQLite y conservar
+  snapshots inmutables sin consultar el estado actual como un JSON monolítico.
+- **Consecuencias:** el adaptador se encarga del mapeo. Las migraciones se ejecutan al abrir
+  la conexión y deberán ampliarse de forma incremental.
+
+## ADR-015: concurrencia optimista y escritura serializada
+
+- **Estado:** aceptada.
+- **Decisión:** usar `BEGIN IMMEDIATE`, comprobar `base_world_version`, actualizar con
+  `WHERE state_version = expected_version` y exigir unicidad de decisión/ejecución por
+  propuesta.
+- **Motivo:** dos propuestas basadas en la misma versión no pueden ambas modificar el mundo;
+  la primera confirma y la segunda se rechaza como obsoleta.
+- **Consecuencias:** funciona entre conexiones a una misma base SQLite. No proporciona
+  consenso distribuido ni escritura multi-nodo.
+
+## ADR-016: borrado actual con evidencia histórica
+
+- **Estado:** aceptada.
+- **Decisión:** `entity.delete` elimina físicamente la entidad del estado actual, conservando
+  sus datos en eventos y snapshots anteriores.
+- **Motivo:** ofrecer una acción genérica pequeña sin inventar reglas de dependencias
+  ecológicas o de dominio.
+- **Consecuencias:** no existe restauración automática ni borrado en cascada de entidades
+  relacionadas. Esas reglas deberán definirse antes de incorporar relaciones del dominio.
+
+## ADR-017: solo ejecuciones exitosas y orden causal por versión
+
+- **Estado:** aceptada.
+- **Decisión:** revertir cualquier ejecución fallida sin persistir un `ExecutionRecord`.
+  Ordenar las ejecuciones del historial por `resulting_state_version`, no solo por timestamp.
+- **Motivo:** un registro de ejecución representa un cambio efectivo y las marcas temporales
+  pueden empatar en plataformas con relojes de baja resolución.
+- **Consecuencias:** los fallos de infraestructura no quedan aún en un registro de intentos;
+  se considerará un registro separado cuando exista una necesidad operativa.

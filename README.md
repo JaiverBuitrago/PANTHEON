@@ -5,9 +5,9 @@ virtuales persistentes. La visión inicial contempla tres agentes: **Kami Sama**
 coordinador, **Kami de la Naturaleza** como especialista ecológico y **Kami del Orden**
 como evaluador de reglas y coherencia.
 
-> **Estado actual:** este repositorio contiene únicamente infraestructura de desarrollo.
-> Los agentes, la orquestación, los modelos del mundo y la simulación no están
-> implementados. El comando disponible valida configuración, directorios y SQLite.
+> **Estado actual:** incluye infraestructura y un núcleo de dominio auditable con mundos,
+> entidades, propuestas, evaluaciones, decisiones, ejecuciones y persistencia SQLite. Los
+> agentes, la orquestación LangGraph y la simulación no están implementados.
 
 ## Requisitos
 
@@ -83,7 +83,19 @@ uv run python -m pantheon
 
 El proceso crea los directorios de ejecución necesarios, abre la base SQLite y ejecuta
 `SELECT 1`. Si todo es correcto, devuelve código 0 y un informe JSON con `status: "ok"`.
-No crea agentes ni esquemas del mundo.
+El diagnóstico no inicializa el repositorio del dominio ni crea agentes.
+
+### Ejemplo del dominio
+
+Para crear un mundo, proponer y evaluar una entidad, aprobarla, ejecutarla y consultar su
+historial en una base temporal:
+
+```console
+uv run python scripts/domain_example.py
+```
+
+El flujo no utiliza IA. Los contratos, reglas de concurrencia y un ejemplo con base
+persistente están documentados en [Dominio y trazabilidad](docs/domain.md).
 
 ## Ejecución con Docker
 
@@ -161,11 +173,11 @@ pantheon/
 ├── src/pantheon/
 │   ├── agents/              # Reservado; sin agentes implementados
 │   ├── common/              # Configuración y diagnóstico de infraestructura
-│   ├── memory/              # Reservado
+│   ├── memory/              # Adaptador SQLite del puerto del dominio
 │   ├── orchestration/       # Reservado para LangGraph
 │   ├── providers/           # Reservado; sin proveedores configurados
 │   ├── simulation/          # Fachada futura del motor y extensión Rust
-│   └── world/               # Reservado para modelos del mundo
+│   └── world/               # Modelos, acciones, servicio y puerto de persistencia
 ├── tests/
 │   ├── integration/
 │   └── unit/
@@ -182,6 +194,7 @@ duplicar los archivos raíz que Docker y Compose esperan por convención.
 ## Documentación
 
 - [Arquitectura](docs/architecture.md)
+- [Dominio y trazabilidad](docs/domain.md)
 - [Guía de desarrollo](docs/development.md)
 - [Decisiones técnicas](docs/decisions.md)
 - [Roadmap](docs/roadmap.md)

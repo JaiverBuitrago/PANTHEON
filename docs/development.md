@@ -70,6 +70,10 @@ Ruff, formato, mypy, pytest y la ejecución del contenedor en Ubuntu.
 
 ## Alcance de la fase actual
 
-Está permitido mejorar infraestructura, pruebas y documentación. La creación de Kamis,
-grafos de orquestación, mundos o simulación pertenece a fases posteriores y requiere nuevos
-objetivos y criterios de aceptación.
+La Fase 1 incorpora contratos del mundo, acciones genéricas, trazabilidad y persistencia
+SQLite. `docs/domain.md` describe las invariantes y el ejemplo completo. Los cambios del
+estado deben pasar por `WorldService`; el dominio no debe importar SQLite, LangGraph ni
+proveedores.
+
+La creación de Kamis, grafos de orquestación, simulación y reglas ecológicas pertenece a fases
+posteriores y requiere nuevos objetivos y criterios de aceptación.
