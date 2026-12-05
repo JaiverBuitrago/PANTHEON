@@ -70,9 +70,11 @@ Transición pura: estado N → estado N+1 + eventos
 COMMIT atómico de estado, ejecución, eventos y decisión
 ```
 
-Una propuesta no contiene métodos de ejecución ni referencias a repositorios. Cada ejecución
-exitosa conserva los snapshots anterior y posterior, la decisión y los eventos causales. La
-versión empieza en `0` y las acciones genéricas no avanzan el ciclo de simulación.
+Una propuesta no contiene métodos de ejecución ni referencias a repositorios. Los contratos
+congelan recursivamente colecciones y datos JSON anidados; la conversión a diccionarios/listas
+solo ocurre al serializar. Cada ejecución exitosa conserva los snapshots anterior y posterior,
+la decisión y los eventos causales. La versión empieza en `0` y las acciones genéricas no
+avanzan el ciclo de simulación.
 
 El detalle de los contratos, reglas y un ejemplo completo está en `docs/domain.md`.
 
@@ -114,9 +116,10 @@ multi-nodo.
 evaluaciones, decisiones, ejecuciones y eventos. Las consultas específicas del repositorio
 permiten recuperar entidades y registros individuales.
 
-Actualmente el historial combina varias consultas sin un snapshot de lectura global. Los
-intentos fallidos se revierten y no se persisten como ejecuciones; ambas limitaciones están
-registradas en `docs/domain.md`.
+Todas las consultas del historial comparten un `BEGIN DEFERRED` y, por tanto, un único
+snapshot WAL. Los escritores concurrentes no quedan bloqueados innecesariamente y no alteran
+la fotografía ya iniciada. Los intentos fallidos de ejecución se revierten y no se persisten
+como ejecuciones; esta limitación está registrada en `docs/domain.md`.
 
 ## Preparación para fases posteriores
 

@@ -1,6 +1,6 @@
 """SQLite-backed proposal, approval, execution, history, and concurrency tests."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -409,3 +409,92 @@ def test_transaction_rolls_back_every_partial_change(tmp_path: Path) -> None:
         assert stored_decision is not None
         assert stored_decision.execution_id is None
         assert stored_decision.resulting_world_version is None
+
+
+class ConcurrentHistoryRepository(SQLiteWorldRepository):
+    """Run a writer on another connection immediately after the first snapshot read."""
+
+    after_world_read: Callable[[], None] | None = None
+
+    def get_world(self, world_id: UUID) -> World | None:
+        world = super().get_world(world_id)
+        callback = self.after_world_read
+        if callback is not None:
+            self.after_world_read = None
+            callback()
+        return world
+
+
+def test_history_uses_one_snapshot_without_blocking_a_concurrent_writer(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "history-snapshot.db"
+    with (
+        ConcurrentHistoryRepository(database) as reader,
+        SQLiteWorldRepository(database) as writer,
+    ):
+        writer_service = WorldService(writer)
+        world = writer_service.create_world(name="Snapshot world")
+        execute_create(writer_service, world, name="Before")
+        current_world = writer.get_world(world.world_id)
+        assert current_world is not None
+        second = create_entity_proposal(current_world, name="After")
+        writer_service.submit_proposal(second)
+        approve(writer_service, second)
+
+        def write_during_read() -> None:
+            writer_service.execute_proposal(world.world_id, second.proposal_id)
+
+        reader.after_world_read = write_during_read
+        history = WorldService(reader).get_history(world.world_id)
+
+        assert history.world.state_version == 1
+        assert history.state.version == 1
+        assert len(history.proposals) == 2
+        assert len(history.decisions) == 2
+        assert len(history.executions) == 1
+        assert len(history.events) == 1
+        assert [entity.name for entity in history.state.entities.values()] == ["Before"]
+
+        current_history = writer_service.get_history(world.world_id)
+        assert current_history.world.state_version == 2
+        assert current_history.state.version == 2
+        assert len(current_history.executions) == 2
+
+        refreshed_history = WorldService(reader).get_history(world.world_id)
+        assert refreshed_history.state.version == 2
+        assert len(refreshed_history.executions) == 2
+
+
+class FailingHistoryReadRepository(SQLiteWorldRepository):
+    """Force a read error after the snapshot transaction has started."""
+
+    def get_world_state(self, world_id: UUID) -> WorldState | None:
+        raise RuntimeError("forced history read failure")
+
+
+def test_history_read_error_rolls_back_and_releases_connection(tmp_path: Path) -> None:
+    with FailingHistoryReadRepository(tmp_path / "history-rollback.db") as repository:
+        service = WorldService(repository)
+        world = service.create_world(name="Rollback world")
+
+        with pytest.raises(RuntimeError, match="forced history read failure"):
+            service.get_history(world.world_id)
+
+        # A new write transaction proves that the failed read did not leave an open one.
+        with repository.transaction():
+            pass
+        second_world = service.create_world(name="Still usable")
+        assert repository.get_world(second_world.world_id) == second_world
+
+
+def test_successful_history_read_releases_connection(tmp_path: Path) -> None:
+    with SQLiteWorldRepository(tmp_path / "history-commit.db") as repository:
+        service = WorldService(repository)
+        world = service.create_world(name="Read world")
+
+        history = service.get_history(world.world_id)
+        second_world = service.create_world(name="Write after read")
+
+        assert history.world == world
+        assert repository.get_world(second_world.world_id) == second_world

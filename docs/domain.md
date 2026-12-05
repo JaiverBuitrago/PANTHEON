@@ -22,10 +22,15 @@ adaptador SQLite intercambiable mediante el puerto `WorldRepository`.
 | `ExecutionRecord` | Snapshots anterior/posterior, eventos y resultado de una ejecución exitosa |
 | `WorldHistory` | Estado actual y evidencia completa de propuestas a ejecuciones |
 
-Los modelos rechazan campos desconocidos y son inmutables por asignación. Los diccionarios
-`attributes`, `settings`, `data` y `details` son puntos de extensión JSON, no sustitutos de los
-campos principales del dominio. Las fechas deben ser conscientes de zona horaria y se
-normalizan a UTC. Los identificadores son UUID.
+Los modelos rechazan campos desconocidos y son inmutables por asignación y en su contenido
+anidado. Las colecciones se exponen como `Mapping` o tuplas; los validadores congelan
+recursivamente los datos y los serializadores reconstruyen diccionarios/listas solo durante
+`model_dump()` o `model_dump_json()`. Esto también impide modificaciones mediante referencias
+a los diccionarios de entrada.
+
+Los campos `attributes`, `settings`, `data` y `details` son puntos de extensión JSON, no
+sustitutos de los campos principales del dominio. Las fechas deben ser conscientes de zona
+horaria y se normalizan a UTC. Los identificadores son UUID.
 
 ## Acciones genéricas
 
@@ -90,9 +95,12 @@ iteración solo se guardan ejecuciones exitosas.
 ## Consulta y trazabilidad
 
 Cada ejecución relaciona propuesta, decisión, estado anterior, estado posterior y eventos.
-`WorldService.get_history(world_id)` devuelve también propuestas y evaluaciones. Las
-ejecuciones se ordenan por versión resultante, lo que evita ambigüedad cuando el reloj del
-sistema asigna la misma marca temporal a varias operaciones.
+`WorldService.get_history(world_id)` devuelve también propuestas y evaluaciones. Todas sus
+consultas comparten una transacción `BEGIN DEFERRED`: la primera lectura fija un snapshot WAL
+y las siguientes permanecen en esa misma fotografía. Un escritor concurrente puede confirmar
+sin alterar lo que ve el lector. Las ejecuciones se ordenan por versión resultante, lo que
+evita ambigüedad cuando el reloj del sistema asigna la misma marca temporal a varias
+operaciones.
 
 ## Ejemplo completo
 
@@ -184,7 +192,7 @@ mundos, estado, historial y snapshots.
 - No hay acciones para recursos ni avance de ciclo.
 - El borrado es físico en el estado actual; los snapshots y eventos conservan la entidad.
 - No se almacenan intentos fallidos de ejecución ni evaluaciones de errores de infraestructura.
-- `get_history` realiza varias consultas sin un snapshot de lectura global.
+- Las transacciones de lectura y escritura no se anidan en una misma conexión.
 - SQLite y el control de versión no proporcionan consenso distribuido ni escritura multi-nodo.
 - Las consultas de ejecuciones cargan sus eventos individualmente; se optimizará si el volumen
   de historial lo justifica.

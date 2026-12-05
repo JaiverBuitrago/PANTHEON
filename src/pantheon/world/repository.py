@@ -23,6 +23,10 @@ class WorldRepository(Protocol):
         """Provide an atomic unit of work for the enclosed reads and writes."""
         ...
 
+    def read_transaction(self) -> AbstractContextManager[None]:
+        """Provide one consistent read snapshot without acquiring a writer lock."""
+        ...
+
     def create_world(self, world: World, state: WorldState) -> None:
         """Persist a new world and its initial state."""
         ...

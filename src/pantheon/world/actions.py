@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from pantheon.world.errors import ActionValidationError, EntityNotFoundError
+from pantheon.world.immutable import FrozenJsonObject
 
 if TYPE_CHECKING:
     from pantheon.world.models import ActionProposal, WorldEvent, WorldState
@@ -48,7 +49,7 @@ class EntityDraft(ActionModel):
     category: EntityCategory
     kind: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=200)
-    attributes: dict[str, JsonValue] = Field(default_factory=dict)
+    attributes: FrozenJsonObject = Field(default_factory=dict)
 
 
 class CreateEntityAction(ActionModel):
@@ -63,7 +64,7 @@ class UpdateEntityAttributesAction(ActionModel):
 
     action_type: Literal[ActionType.UPDATE_ENTITY_ATTRIBUTES] = ActionType.UPDATE_ENTITY_ATTRIBUTES
     entity_id: UUID
-    changes: dict[str, JsonValue] = Field(min_length=1)
+    changes: FrozenJsonObject = Field(min_length=1)
 
 
 class DeleteEntityAction(ActionModel):
@@ -142,8 +143,9 @@ class EntityActionExecutor:
                 raise EntityNotFoundError(
                     f"entity {action.entity_id} does not exist in world {state.world_id}"
                 )
-            updated_entity = existing_entity.model_copy(
-                update={
+            updated_entity = Entity.model_validate(
+                {
+                    **existing_entity.model_dump(),
                     "attributes": {**existing_entity.attributes, **action.changes},
                     "updated_at": context.executed_at,
                 }
@@ -153,7 +155,7 @@ class EntityActionExecutor:
             event_type = "entity.attributes_updated"
             event_data = {
                 "entity_id": str(entity.entity_id),
-                "changes": action.changes,
+                "changes": dict(action.changes),
             }
         elif isinstance(action, DeleteEntityAction):
             existing_entity = state.entities.get(action.entity_id)

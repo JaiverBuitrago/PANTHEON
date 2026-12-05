@@ -1,5 +1,6 @@
 """Universe-independent contracts for worlds, changes, and audit records."""
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -11,11 +12,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    JsonValue,
+    PlainSerializer,
     model_validator,
 )
 
 from pantheon.world.actions import Action, EntityCategory
+from pantheon.world.immutable import FrozenJsonObject, freeze_value, thaw_value
 
 
 def utc_now() -> datetime:
@@ -43,7 +45,7 @@ class WorldConfiguration(DomainModel):
 
     schema_version: int = Field(default=1, ge=1)
     time_unit: str = Field(default="cycle", min_length=1, max_length=50)
-    settings: dict[str, JsonValue] = Field(default_factory=dict)
+    settings: FrozenJsonObject = Field(default_factory=dict)
 
 
 class World(DomainModel):
@@ -65,7 +67,7 @@ class Entity(DomainModel):
     category: EntityCategory
     kind: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=200)
-    attributes: dict[str, JsonValue] = Field(default_factory=dict)
+    attributes: FrozenJsonObject = Field(default_factory=dict)
     created_at: UtcDatetime = Field(default_factory=utc_now)
     updated_at: UtcDatetime = Field(default_factory=utc_now)
 
@@ -82,7 +84,19 @@ class ResourceState(DomainModel):
     resource_type: str = Field(min_length=1, max_length=100)
     quantity: Decimal = Decimal(0)
     unit: str = Field(min_length=1, max_length=50)
-    attributes: dict[str, JsonValue] = Field(default_factory=dict)
+    attributes: FrozenJsonObject = Field(default_factory=dict)
+
+
+FrozenEntities = Annotated[
+    Mapping[UUID, Entity],
+    AfterValidator(freeze_value),
+    PlainSerializer(thaw_value, return_type=dict[UUID, Entity]),
+]
+FrozenResources = Annotated[
+    Mapping[str, ResourceState],
+    AfterValidator(freeze_value),
+    PlainSerializer(thaw_value, return_type=dict[str, ResourceState]),
+]
 
 
 class WorldState(DomainModel):
@@ -90,8 +104,8 @@ class WorldState(DomainModel):
 
     world_id: UUID
     cycle: int = Field(default=0, ge=0)
-    entities: dict[UUID, Entity] = Field(default_factory=dict)
-    resources: dict[str, ResourceState] = Field(default_factory=dict)
+    entities: FrozenEntities = Field(default_factory=dict)
+    resources: FrozenResources = Field(default_factory=dict)
     version: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
@@ -119,7 +133,7 @@ class WorldEvent(DomainModel):
         pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$",
     )
     entity_ids: tuple[UUID, ...] = Field(default_factory=tuple)
-    data: dict[str, JsonValue] = Field(default_factory=dict)
+    data: FrozenJsonObject = Field(default_factory=dict)
     recorded_at: UtcDatetime = Field(default_factory=utc_now)
     proposal_id: UUID | None = None
     execution_id: UUID | None = None
@@ -166,7 +180,7 @@ class EvaluationIssue(DomainModel):
     code: str = Field(min_length=1, max_length=100)
     message: str = Field(min_length=1, max_length=1000)
     severity: IssueSeverity
-    details: dict[str, JsonValue] = Field(default_factory=dict)
+    details: FrozenJsonObject = Field(default_factory=dict)
 
 
 class EvaluationRecord(DomainModel):

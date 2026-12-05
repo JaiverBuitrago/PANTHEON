@@ -188,20 +188,21 @@ class WorldService:
         return event
 
     def get_history(self, world_id: UUID) -> WorldHistory:
-        """Return current state and complete proposal-to-execution evidence for a world."""
-        world = self._require_world(world_id)
-        state = self._repository.get_world_state(world_id)
-        if state is None:
-            raise WorldDomainError("world state is missing")
-        return WorldHistory(
-            world=world,
-            state=state,
-            proposals=self._repository.list_proposals(world_id),
-            evaluations=self._repository.list_world_evaluations(world_id),
-            decisions=self._repository.list_decisions(world_id),
-            executions=self._repository.list_executions(world_id),
-            events=self._repository.list_events(world_id),
-        )
+        """Return all current and historical evidence from one consistent read snapshot."""
+        with self._repository.read_transaction():
+            world = self._require_world(world_id)
+            state = self._repository.get_world_state(world_id)
+            if state is None:
+                raise WorldDomainError("world state is missing")
+            return WorldHistory(
+                world=world,
+                state=state,
+                proposals=self._repository.list_proposals(world_id),
+                evaluations=self._repository.list_world_evaluations(world_id),
+                decisions=self._repository.list_decisions(world_id),
+                executions=self._repository.list_executions(world_id),
+                events=self._repository.list_events(world_id),
+            )
 
     def _validate_decision_evaluations(self, decision: DecisionRecord) -> None:
         evaluations = self._repository.list_evaluations_for_proposal(decision.proposal_id)

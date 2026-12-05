@@ -81,6 +81,23 @@ class SQLiteWorldRepository:
             self._connection.rollback()
             raise
 
+    @contextmanager
+    def read_transaction(self) -> Iterator[None]:
+        """Keep every read on one WAL snapshot without blocking a concurrent writer."""
+        if self._connection.in_transaction:
+            raise RuntimeError("nested transactions are not supported by this repository")
+        self._connection.execute("BEGIN DEFERRED")
+        try:
+            yield
+        except BaseException:
+            self._connection.rollback()
+            raise
+        try:
+            self._connection.commit()
+        except BaseException:
+            self._connection.rollback()
+            raise
+
     def create_world(self, world: World, state: WorldState) -> None:
         if world.world_id != state.world_id or world.state_version != state.version:
             raise ValueError("world and initial state are inconsistent")
@@ -436,7 +453,7 @@ class SQLiteWorldRepository:
                 entity.category.value,
                 entity.kind,
                 entity.name,
-                _json(entity.attributes),
+                _json(entity.model_dump(mode="json")["attributes"]),
                 _datetime(entity.created_at),
                 _datetime(entity.updated_at),
             ),
@@ -459,7 +476,7 @@ class SQLiteWorldRepository:
                 resource.resource_type,
                 str(resource.quantity),
                 resource.unit,
-                _json(resource.attributes),
+                _json(resource.model_dump(mode="json")["attributes"]),
             ),
         )
 
@@ -477,7 +494,7 @@ class SQLiteWorldRepository:
                 event.cycle,
                 event.event_type,
                 _json([str(value) for value in event.entity_ids]),
-                _json(event.data),
+                _json(event.model_dump(mode="json")["data"]),
                 _datetime(event.recorded_at),
                 _optional_uuid(event.proposal_id),
                 _optional_uuid(event.execution_id),

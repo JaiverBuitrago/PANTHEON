@@ -32,6 +32,15 @@ Quedan explícitamente fuera los agentes, la simulación y los proveedores de mo
 - Acciones genéricas de crear, actualizar atributos y eliminar entidades.
 - Transacciones, prevención de duplicados, historial y pruebas de concurrencia y rollback.
 
+### Fase 1.1 — Endurecimiento de contratos e integridad de lectura
+
+**Estado:** implementada y verificada.
+
+- Inmutabilidad recursiva de colecciones y datos JSON con round-trips Pydantic conservados.
+- Snapshot WAL consistente para todas las consultas de `get_history()`.
+- Pruebas de mutaciones anidadas, escritura concurrente durante lectura y liberación/rollback
+  de conexiones.
+
 ## Fase 2 — Orquestación mínima y primeros Kamis
 
 - Diseñar contratos de entrada/salida de Kami Sama, Naturaleza y Orden.

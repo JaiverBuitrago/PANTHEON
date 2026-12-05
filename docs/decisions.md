@@ -164,3 +164,32 @@ Las decisiones se registran en formato ADR simplificado. Fecha inicial: 2026-12-
   pueden empatar en plataformas con relojes de baja resolución.
 - **Consecuencias:** los fallos de infraestructura no quedan aún en un registro de intentos;
   se considerará un registro separado cuando exista una necesidad operativa.
+
+## ADR-018: inmutabilidad recursiva con serialización explícita
+
+- **Estado:** aceptada; amplía ADR-011.
+- **Decisión:** exponer colecciones como `Mapping`, congelar recursivamente diccionarios con
+  `MappingProxyType` y arrays JSON con tuplas mediante `AfterValidator`. `BeforeValidator`
+  normaliza estructuras ya congeladas cuando se reutilizan como entrada de otro modelo. Usar
+  `PlainSerializer` para reconstruir diccionarios/listas solo al serializar. Las entidades y
+  recursos de `WorldState` usan la misma estrategia.
+- **Alternativas descartadas:** copias defensivas aisladas no proporcionan una garantía común;
+  `MappingProxyType` sin serializador falla en `model_dump()` con Pydantic 2; una librería de
+  estructuras persistentes añade una dependencia innecesaria.
+- **Motivo:** impedir mutaciones directas y mediante referencias a los datos de entrada sin
+  perder round-trips JSON ni cambiar el esquema de persistencia.
+- **Consecuencias:** las operaciones internas que sustituyen colecciones deben construir o
+  validar modelos con Pydantic. Los snapshots conservan los mismos datos y vuelven a quedar
+  congelados al deserializar.
+
+## ADR-019: snapshots de historial con lectura diferida en WAL
+
+- **Estado:** aceptada.
+- **Decisión:** añadir `read_transaction()` al puerto y ejecutar todas las consultas de
+  `get_history()` dentro de un `BEGIN DEFERRED` SQLite. La primera lectura establece el
+  snapshot; el éxito confirma y cualquier excepción revierte y libera la conexión.
+- **Motivo:** evitar mezclar versiones entre consultas sin adquirir el bloqueo de escritor de
+  `BEGIN IMMEDIATE`.
+- **Consecuencias:** en WAL un escritor puede confirmar mientras el historial se lee, pero el
+  lector conserva su fotografía anterior hasta salir. No se admiten transacciones anidadas en
+  una misma conexión ni se ofrece aislamiento distribuido.

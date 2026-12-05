@@ -73,7 +73,9 @@ Ruff, formato, mypy, pytest y la ejecución del contenedor en Ubuntu.
 La Fase 1 incorpora contratos del mundo, acciones genéricas, trazabilidad y persistencia
 SQLite. `docs/domain.md` describe las invariantes y el ejemplo completo. Los cambios del
 estado deben pasar por `WorldService`; el dominio no debe importar SQLite, LangGraph ni
-proveedores.
+proveedores. Las colecciones de los contratos son de solo lectura: las sustituciones deben
+validarse con Pydantic y todas las lecturas compuestas del historial deben conservar su
+`read_transaction()`.
 
 La creación de Kamis, grafos de orquestación, simulación y reglas ecológicas pertenece a fases
 posteriores y requiere nuevos objetivos y criterios de aceptación.
