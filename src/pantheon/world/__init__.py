@@ -15,6 +15,7 @@ from pantheon.world.actions import (
 )
 from pantheon.world.models import (
     ActionProposal,
+    CycleRecord,
     DecisionRecord,
     DecisionResult,
     DomainModel,
@@ -42,6 +43,7 @@ __all__ = [
     "ActionResult",
     "ActionType",
     "CreateEntityAction",
+    "CycleRecord",
     "DecisionRecord",
     "DecisionResult",
     "DeleteEntityAction",

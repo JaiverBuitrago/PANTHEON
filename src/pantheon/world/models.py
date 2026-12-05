@@ -137,6 +137,7 @@ class WorldEvent(DomainModel):
     recorded_at: UtcDatetime = Field(default_factory=utc_now)
     proposal_id: UUID | None = None
     execution_id: UUID | None = None
+    cycle_id: UUID | None = None
 
     @model_validator(mode="after")
     def validate_correlation(self) -> Self:
@@ -144,6 +145,10 @@ class WorldEvent(DomainModel):
             raise ValueError("entity_ids cannot contain duplicates")
         if (self.proposal_id is None) != (self.execution_id is None):
             raise ValueError("proposal_id and execution_id must be provided together")
+        if self.cycle_id is not None and (
+            self.proposal_id is not None or self.execution_id is not None
+        ):
+            raise ValueError("cycle correlation cannot be combined with action correlation")
         return self
 
 
@@ -265,6 +270,37 @@ class ExecutionRecord(DomainModel):
         return self
 
 
+class CycleRecord(DomainModel):
+    """Auditable natural-time transition, independent of proposals and human decisions."""
+
+    cycle_id: UUID = Field(default_factory=uuid4)
+    world_id: UUID
+    engine: str = Field(min_length=1, max_length=100)
+    seed: int
+    previous_state: WorldState
+    resulting_state: WorldState
+    events: tuple[WorldEvent, ...] = Field(default_factory=tuple)
+    result: ExecutionResult = ExecutionResult.SUCCEEDED
+    executed_at: UtcDatetime = Field(default_factory=utc_now)
+
+    @model_validator(mode="after")
+    def validate_transition(self) -> Self:
+        if self.previous_state.world_id != self.world_id:
+            raise ValueError("previous_state belongs to a different world")
+        if self.resulting_state.world_id != self.world_id:
+            raise ValueError("resulting_state belongs to a different world")
+        if self.resulting_state.version != self.previous_state.version + 1:
+            raise ValueError("cycle must increment the version exactly once")
+        if self.resulting_state.cycle != self.previous_state.cycle + 1:
+            raise ValueError("cycle must increment time exactly once")
+        for event in self.events:
+            if event.world_id != self.world_id or event.cycle_id != self.cycle_id:
+                raise ValueError("event correlation does not match the cycle")
+            if event.cycle != self.resulting_state.cycle:
+                raise ValueError("event cycle must match the resulting state")
+        return self
+
+
 class WorldHistory(DomainModel):
     """Complete current and historical evidence needed to audit one world."""
 
@@ -274,4 +310,5 @@ class WorldHistory(DomainModel):
     evaluations: tuple[EvaluationRecord, ...]
     decisions: tuple[DecisionRecord, ...]
     executions: tuple[ExecutionRecord, ...]
+    cycles: tuple[CycleRecord, ...] = Field(default_factory=tuple)
     events: tuple[WorldEvent, ...]

@@ -115,6 +115,30 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "CREATE INDEX idx_events_world ON world_events(world_id, recorded_at, event_id)",
         "CREATE INDEX idx_events_execution ON world_events(execution_id, recorded_at, event_id)",
     ),
+    2: (
+        """
+        CREATE TABLE simulation_cycles (
+            cycle_id TEXT PRIMARY KEY,
+            world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE RESTRICT,
+            cycle INTEGER NOT NULL CHECK (cycle >= 0),
+            engine TEXT NOT NULL,
+            seed INTEGER NOT NULL,
+            previous_state_json TEXT NOT NULL,
+            resulting_state_json TEXT NOT NULL,
+            previous_state_version INTEGER NOT NULL,
+            resulting_state_version INTEGER NOT NULL,
+            result TEXT NOT NULL,
+            executed_at TEXT NOT NULL,
+            UNIQUE (world_id, cycle)
+        )
+        """,
+        """
+        ALTER TABLE world_events
+        ADD COLUMN cycle_id TEXT REFERENCES simulation_cycles(cycle_id) ON DELETE RESTRICT
+        """,
+        "CREATE INDEX idx_cycles_world ON simulation_cycles(world_id, cycle)",
+        "CREATE INDEX idx_events_cycle ON world_events(cycle_id, recorded_at, event_id)",
+    ),
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

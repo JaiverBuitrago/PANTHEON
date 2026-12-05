@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pantheon.world.models import (
     ActionProposal,
+    CycleRecord,
     DecisionRecord,
     Entity,
     EvaluationRecord,
@@ -33,6 +34,10 @@ class WorldRepository(Protocol):
 
     def get_world(self, world_id: UUID) -> World | None:
         """Return world metadata when it exists."""
+        ...
+
+    def list_worlds(self) -> tuple[World, ...]:
+        """Return all worlds in deterministic creation order."""
         ...
 
     def get_world_state(self, world_id: UUID) -> WorldState | None:
@@ -119,4 +124,16 @@ class WorldRepository(Protocol):
 
     def list_executions(self, world_id: UUID) -> tuple[ExecutionRecord, ...]:
         """Return successful execution history for a world."""
+        ...
+
+    def save_cycle(self, world: World, state: WorldState, cycle: CycleRecord) -> None:
+        """Atomically save a natural-time transition, events, and cycle evidence."""
+        ...
+
+    def get_cycle(self, world_id: UUID, cycle: int) -> CycleRecord | None:
+        """Return one simulation cycle and its produced events."""
+        ...
+
+    def list_cycles(self, world_id: UUID) -> tuple[CycleRecord, ...]:
+        """Return natural-time transitions in causal order."""
         ...

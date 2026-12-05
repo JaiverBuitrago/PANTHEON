@@ -16,10 +16,12 @@ from pantheon.memory.schema import LATEST_SCHEMA_VERSION, MIGRATIONS
 from pantheon.world.errors import (
     ProposalAlreadyExecutedError,
     StaleProposalError,
+    StaleWorldStateError,
     WorldDomainError,
 )
 from pantheon.world.models import (
     ActionProposal,
+    CycleRecord,
     DecisionRecord,
     Entity,
     EvaluationRecord,
@@ -130,6 +132,12 @@ class SQLiteWorldRepository:
             "SELECT * FROM worlds WHERE world_id = ?", (str(world_id),)
         ).fetchone()
         return self._world_from_row(row) if row is not None else None
+
+    def list_worlds(self) -> tuple[World, ...]:
+        rows = self._connection.execute(
+            "SELECT * FROM worlds ORDER BY created_at, world_id"
+        ).fetchall()
+        return tuple(self._world_from_row(row) for row in rows)
 
     def get_world_state(self, world_id: UUID) -> WorldState | None:
         state_row = self._connection.execute(
@@ -398,6 +406,72 @@ class SQLiteWorldRepository:
         executions = (self.get_execution(UUID(row["execution_id"])) for row in rows)
         return tuple(execution for execution in executions if execution is not None)
 
+    def save_cycle(self, world: World, state: WorldState, cycle: CycleRecord) -> None:
+        previous = cycle.previous_state
+        expected_version = previous.version
+        cursor = self._connection.execute(
+            """
+            UPDATE worlds SET state_version = ?
+            WHERE world_id = ? AND state_version = ?
+            """,
+            (world.state_version, str(world.world_id), expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise StaleWorldStateError("world changed before the cycle could be committed")
+        cursor = self._connection.execute(
+            """
+            UPDATE world_states SET cycle = ?, version = ?
+            WHERE world_id = ? AND version = ?
+            """,
+            (state.cycle, state.version, str(world.world_id), expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise WorldDomainError("current state changed unexpectedly during simulation")
+
+        self._sync_entities(previous, state)
+        self._sync_resources(previous, state)
+        self._connection.execute(
+            """
+            INSERT INTO simulation_cycles (
+                cycle_id, world_id, cycle, engine, seed,
+                previous_state_json, resulting_state_json,
+                previous_state_version, resulting_state_version, result, executed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(cycle.cycle_id),
+                str(cycle.world_id),
+                state.cycle,
+                cycle.engine,
+                cycle.seed,
+                cycle.previous_state.model_dump_json(),
+                cycle.resulting_state.model_dump_json(),
+                previous.version,
+                state.version,
+                cycle.result.value,
+                _datetime(cycle.executed_at),
+            ),
+        )
+        for event in cycle.events:
+            self._insert_event(event)
+
+    def get_cycle(self, world_id: UUID, cycle: int) -> CycleRecord | None:
+        row = self._connection.execute(
+            "SELECT * FROM simulation_cycles WHERE world_id = ? AND cycle = ?",
+            (str(world_id), cycle),
+        ).fetchone()
+        return self._cycle_from_row(row) if row is not None else None
+
+    def list_cycles(self, world_id: UUID) -> tuple[CycleRecord, ...]:
+        rows = self._connection.execute(
+            """
+            SELECT * FROM simulation_cycles WHERE world_id = ?
+            ORDER BY cycle
+            """,
+            (str(world_id),),
+        ).fetchall()
+        return tuple(self._cycle_from_row(row) for row in rows)
+
     def _migrate(self) -> None:
         current_version = self._connection.execute("PRAGMA user_version").fetchone()[0]
         if current_version > LATEST_SCHEMA_VERSION:
@@ -485,8 +559,8 @@ class SQLiteWorldRepository:
             """
             INSERT INTO world_events (
                 event_id, world_id, cycle, event_type, entity_ids_json, data_json,
-                recorded_at, proposal_id, execution_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                recorded_at, proposal_id, execution_id, cycle_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(event.event_id),
@@ -498,6 +572,7 @@ class SQLiteWorldRepository:
                 _datetime(event.recorded_at),
                 _optional_uuid(event.proposal_id),
                 _optional_uuid(event.execution_id),
+                _optional_uuid(event.cycle_id),
             ),
         )
 
@@ -553,6 +628,7 @@ class SQLiteWorldRepository:
                 "recorded_at": row["recorded_at"],
                 "proposal_id": row["proposal_id"],
                 "execution_id": row["execution_id"],
+                "cycle_id": row["cycle_id"],
             }
         )
 
@@ -614,6 +690,28 @@ class SQLiteWorldRepository:
                 "world_id": row["world_id"],
                 "proposal_id": row["proposal_id"],
                 "decision_id": row["decision_id"],
+                "previous_state": WorldState.model_validate_json(row["previous_state_json"]),
+                "resulting_state": WorldState.model_validate_json(row["resulting_state_json"]),
+                "events": [self._event_from_row(event) for event in event_rows],
+                "result": row["result"],
+                "executed_at": row["executed_at"],
+            }
+        )
+
+    def _cycle_from_row(self, row: sqlite3.Row) -> CycleRecord:
+        event_rows = self._connection.execute(
+            """
+            SELECT * FROM world_events WHERE cycle_id = ?
+            ORDER BY recorded_at, rowid
+            """,
+            (row["cycle_id"],),
+        ).fetchall()
+        return CycleRecord.model_validate(
+            {
+                "cycle_id": row["cycle_id"],
+                "world_id": row["world_id"],
+                "engine": row["engine"],
+                "seed": row["seed"],
                 "previous_state": WorldState.model_validate_json(row["previous_state_json"]),
                 "resulting_state": WorldState.model_validate_json(row["resulting_state_json"]),
                 "events": [self._event_from_row(event) for event in event_rows],

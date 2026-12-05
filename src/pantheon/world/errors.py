@@ -33,6 +33,10 @@ class StaleProposalError(WorldDomainError):
     """A proposal was created for a version that is no longer current."""
 
 
+class StaleWorldStateError(WorldDomainError):
+    """A controlled transition was computed from a state that is no longer current."""
+
+
 class ProposalNotApprovedError(WorldDomainError):
     """Execution was attempted without a valid approval."""
 

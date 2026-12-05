@@ -182,8 +182,14 @@ class WorldService:
                 raise WorldDomainError("world state is missing")
             if event.cycle > state.cycle:
                 raise EventValidationError("cannot record an event for a future cycle")
-            if event.proposal_id is not None or event.execution_id is not None:
-                raise EventValidationError("execution correlation is reserved for action execution")
+            if (
+                event.proposal_id is not None
+                or event.execution_id is not None
+                or event.cycle_id is not None
+            ):
+                raise EventValidationError(
+                    "execution correlation is reserved for controlled transitions"
+                )
             self._repository.add_event(event)
         return event
 
@@ -201,6 +207,7 @@ class WorldService:
                 evaluations=self._repository.list_world_evaluations(world_id),
                 decisions=self._repository.list_decisions(world_id),
                 executions=self._repository.list_executions(world_id),
+                cycles=self._repository.list_cycles(world_id),
                 events=self._repository.list_events(world_id),
             )
 
