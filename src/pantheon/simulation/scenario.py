@@ -1,0 +1,391 @@
+"""Default experimental ecosystem and deterministic initial-state construction."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from pantheon.simulation.models import (
+    RegionConfig,
+    SettlementConfig,
+    SimulationScenario,
+    SpeciesConfig,
+    SpeciesKind,
+    Terrain,
+)
+from pantheon.simulation.values import integer, number
+from pantheon.world.actions import EntityCategory
+from pantheon.world.models import Entity, ResourceState, WorldState
+
+SIMULATION_NAMESPACE = uuid5(NAMESPACE_URL, "https://pantheon.local/simulation")
+SIMULATION_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
+
+
+def simulation_time(scenario: SimulationScenario, cycle: int) -> datetime:
+    """Return a deterministic logical timestamp, independent from the wall clock."""
+    return SIMULATION_EPOCH + timedelta(seconds=scenario.cycle_duration_seconds * cycle)
+
+
+def region_entity_id(world_id: UUID, region_id: str) -> UUID:
+    return uuid5(SIMULATION_NAMESPACE, f"{world_id}:region:{region_id}")
+
+
+def population_entity_id(world_id: UUID, species_id: str, region_id: str) -> UUID:
+    return uuid5(SIMULATION_NAMESPACE, f"{world_id}:population:{species_id}:{region_id}")
+
+
+def individual_entity_id(
+    world_id: UUID, species_id: str, region_id: str, cycle: int, index: int
+) -> UUID:
+    return uuid5(
+        SIMULATION_NAMESPACE,
+        f"{world_id}:individual:{species_id}:{region_id}:{cycle}:{index}",
+    )
+
+
+def settlement_entity_id(world_id: UUID, settlement_id: str) -> UUID:
+    return uuid5(SIMULATION_NAMESPACE, f"{world_id}:settlement:{settlement_id}")
+
+
+def default_scenario(seed: int = 2026) -> SimulationScenario:
+    """Return a small, explicit ecosystem with forests, grassland, water, and a settlement."""
+    return SimulationScenario(
+        scenario_id="green_valley",
+        name="Green Valley",
+        seed=seed,
+        cycle_duration_seconds=3600,
+        map_width=32,
+        map_height=18,
+        regions=(
+            RegionConfig(
+                region_id="north_forest",
+                name="North Forest",
+                x=0,
+                y=0,
+                width=16,
+                height=9,
+                terrain=Terrain.FOREST,
+                water_capacity=100,
+                initial_water=82,
+                water_replenishment=0.08,
+                plant_capacity=1200,
+                initial_plant_biomass=920,
+            ),
+            RegionConfig(
+                region_id="south_grassland",
+                name="South Grassland",
+                x=16,
+                y=0,
+                width=16,
+                height=9,
+                terrain=Terrain.GRASSLAND,
+                water_capacity=80,
+                initial_water=54,
+                water_replenishment=0.06,
+                plant_capacity=900,
+                initial_plant_biomass=610,
+            ),
+            RegionConfig(
+                region_id="lake",
+                name="Mirror Lake",
+                x=0,
+                y=9,
+                width=10,
+                height=9,
+                terrain=Terrain.WATER,
+                water_capacity=100,
+                initial_water=100,
+                water_replenishment=0.2,
+                plant_capacity=0,
+                initial_plant_biomass=0,
+            ),
+            RegionConfig(
+                region_id="east_plains",
+                name="East Plains",
+                x=10,
+                y=9,
+                width=22,
+                height=9,
+                terrain=Terrain.OPEN,
+                water_capacity=70,
+                initial_water=38,
+                water_replenishment=0.05,
+                plant_capacity=720,
+                initial_plant_biomass=410,
+            ),
+        ),
+        species=(
+            SpeciesConfig(
+                species_id="grass",
+                name="Grass",
+                kind=SpeciesKind.PLANT,
+                color="#4f9d45",
+                reproduction_rate=0.22,
+                mortality_rate=0.015,
+                max_age=1000,
+            ),
+            SpeciesConfig(
+                species_id="deer",
+                name="Deer",
+                kind=SpeciesKind.HERBIVORE,
+                color="#b07a4f",
+                initial_population=120,
+                max_population=140,
+                reproduction_rate=0.16,
+                mortality_rate=0.045,
+                consumption_rate=1.6,
+                energy_gain=16,
+                energy_cost=7,
+                starvation_threshold=28,
+                initial_energy=68,
+                max_age=24,
+                individualize_below=10,
+                max_individuals=18,
+            ),
+            SpeciesConfig(
+                species_id="wolf",
+                name="Wolf",
+                kind=SpeciesKind.PREDATOR,
+                color="#8c2f39",
+                initial_population=18,
+                max_population=36,
+                reproduction_rate=0.1,
+                mortality_rate=0.035,
+                consumption_rate=0.55,
+                energy_gain=42,
+                energy_cost=11,
+                starvation_threshold=36,
+                initial_energy=72,
+                max_age=18,
+                individualize_below=3,
+                max_individuals=8,
+            ),
+        ),
+        settlement=SettlementConfig(
+            settlement_id="haven",
+            name="Haven",
+            region_id="south_grassland",
+            population=40,
+            x=22,
+            y=4,
+        ),
+    )
+
+
+def _land_regions(scenario: SimulationScenario) -> tuple[RegionConfig, ...]:
+    return tuple(region for region in scenario.regions if region.terrain is not Terrain.WATER)
+
+
+def _region_entity(world_id: UUID, region: RegionConfig, timestamp: datetime) -> Entity:
+    return Entity(
+        entity_id=region_entity_id(world_id, region.region_id),
+        world_id=world_id,
+        category=EntityCategory.ENVIRONMENT,
+        kind="region",
+        name=region.name,
+        attributes={
+            "region_id": region.region_id,
+            "x": region.x,
+            "y": region.y,
+            "width": region.width,
+            "height": region.height,
+            "terrain": region.terrain.value,
+            "water": float(region.initial_water),
+            "water_capacity": float(region.water_capacity),
+            "water_replenishment": float(region.water_replenishment),
+            "plant_capacity": float(region.plant_capacity),
+            "vegetation": float(region.initial_plant_biomass),
+            "wildlife": 0,
+        },
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+
+
+def _plant_population_entity(
+    world_id: UUID, scenario: SimulationScenario, region: RegionConfig, timestamp: datetime
+) -> Entity | None:
+    plant = next(
+        (species for species in scenario.species if species.kind is SpeciesKind.PLANT), None
+    )
+    if plant is None or region.plant_capacity <= 0:
+        return None
+    return Entity(
+        entity_id=population_entity_id(world_id, plant.species_id, region.region_id),
+        world_id=world_id,
+        category=EntityCategory.PLANT,
+        kind="population",
+        name=f"{plant.name} @ {region.name}",
+        attributes={
+            "species_id": plant.species_id,
+            "species_kind": plant.kind.value,
+            "region_id": region.region_id,
+            "count": 0,
+            "biomass": float(region.initial_plant_biomass),
+            "energy": 0.0,
+            "age": 0.0,
+        },
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+
+
+def _animal_population_entities(
+    world_id: UUID, scenario: SimulationScenario, species: SpeciesConfig, timestamp: datetime
+) -> tuple[Entity, ...]:
+    regions = _land_regions(scenario)
+    if not regions or species.initial_population <= 0:
+        return ()
+    base, remainder = divmod(species.initial_population, len(regions))
+    entities: list[Entity] = []
+    for index, region in enumerate(regions):
+        count = base + (1 if index < remainder else 0)
+        if count <= 0:
+            continue
+        entities.append(
+            Entity(
+                entity_id=population_entity_id(world_id, species.species_id, region.region_id),
+                world_id=world_id,
+                category=EntityCategory.ANIMAL,
+                kind="population",
+                name=f"{species.name} @ {region.name}",
+                attributes={
+                    "species_id": species.species_id,
+                    "species_kind": species.kind.value,
+                    "region_id": region.region_id,
+                    "count": count,
+                    "biomass": 0.0,
+                    "energy": float(species.initial_energy),
+                    "age": 0.0,
+                },
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+        )
+    return tuple(entities)
+
+
+def _individual_entities(
+    world_id: UUID, scenario: SimulationScenario, species: SpeciesConfig, timestamp: datetime
+) -> tuple[Entity, ...]:
+    regions = _land_regions(scenario)
+    if not regions or species.initial_individuals <= 0:
+        return ()
+    base, remainder = divmod(species.initial_individuals, len(regions))
+    entities: list[Entity] = []
+    index = 0
+    for region_index, region in enumerate(regions):
+        count = base + (1 if region_index < remainder else 0)
+        population_id = population_entity_id(world_id, species.species_id, region.region_id)
+        for _ in range(count):
+            entity_id = individual_entity_id(
+                world_id, species.species_id, region.region_id, 0, index
+            )
+            entities.append(
+                Entity(
+                    entity_id=entity_id,
+                    world_id=world_id,
+                    category=EntityCategory.ANIMAL,
+                    kind="individual",
+                    name=f"{species.name} #{index + 1}",
+                    attributes={
+                        "species_id": species.species_id,
+                        "species_kind": species.kind.value,
+                        "region_id": region.region_id,
+                        "population_id": str(population_id),
+                        "age": 0,
+                        "health": float(species.initial_energy),
+                        "energy": float(species.initial_energy),
+                        "x": float(region.x + region.width / 2),
+                        "y": float(region.y + region.height / 2),
+                        "behavior": "resting",
+                    },
+                    created_at=timestamp,
+                    updated_at=timestamp,
+                )
+            )
+            index += 1
+    return tuple(entities)
+
+
+def _settlement_entity(
+    world_id: UUID, scenario: SimulationScenario, timestamp: datetime
+) -> Entity | None:
+    settlement = scenario.settlement
+    if settlement is None:
+        return None
+    return Entity(
+        entity_id=settlement_entity_id(world_id, settlement.settlement_id),
+        world_id=world_id,
+        category=EntityCategory.SETTLEMENT,
+        kind="settlement",
+        name=settlement.name,
+        attributes={
+            "settlement_id": settlement.settlement_id,
+            "region_id": settlement.region_id,
+            "population": settlement.population,
+            "x": float(settlement.x),
+            "y": float(settlement.y),
+            "level": 1,
+        },
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+
+
+def build_initial_state(world_id: UUID, scenario: SimulationScenario) -> WorldState:
+    """Build the deterministic version-zero state for a scenario."""
+    timestamp = simulation_time(scenario, 0)
+    entities: dict[UUID, Entity] = {}
+    for region in scenario.regions:
+        entity = _region_entity(world_id, region, timestamp)
+        entities[entity.entity_id] = entity
+        plant = _plant_population_entity(world_id, scenario, region, timestamp)
+        if plant is not None:
+            entities[plant.entity_id] = plant
+    for species in scenario.species:
+        if species.kind is SpeciesKind.PLANT:
+            continue
+        for entity in _animal_population_entities(world_id, scenario, species, timestamp):
+            entities[entity.entity_id] = entity
+        for entity in _individual_entities(world_id, scenario, species, timestamp):
+            entities[entity.entity_id] = entity
+    settlement = _settlement_entity(world_id, scenario, timestamp)
+    if settlement is not None:
+        entities[settlement.entity_id] = settlement
+
+    vegetation = sum(
+        number(entity.attributes.get("biomass"))
+        for entity in entities.values()
+        if entity.kind == "population"
+        and entity.attributes.get("species_kind") == SpeciesKind.PLANT.value
+    )
+    water = sum(
+        number(entity.attributes.get("water"))
+        for entity in entities.values()
+        if entity.kind == "region"
+    )
+    wildlife = sum(
+        integer(entity.attributes.get("count"))
+        for entity in entities.values()
+        if entity.kind == "population"
+        and entity.attributes.get("species_kind") != SpeciesKind.PLANT.value
+    ) + sum(1 for entity in entities.values() if entity.kind == "individual")
+
+    resources = {
+        "vegetation": ResourceState(
+            resource_type="vegetation", quantity=Decimal(str(round(vegetation, 6))), unit="biomass"
+        ),
+        "water": ResourceState(
+            resource_type="water", quantity=Decimal(str(round(water, 6))), unit="volume"
+        ),
+        "wildlife": ResourceState(
+            resource_type="wildlife", quantity=Decimal(wildlife), unit="individuals"
+        ),
+    }
+    return WorldState(
+        world_id=world_id,
+        cycle=0,
+        entities=entities,
+        resources=resources,
+        version=0,
+    )
