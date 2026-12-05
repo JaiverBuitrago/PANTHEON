@@ -41,20 +41,28 @@ Quedan explícitamente fuera los agentes, la simulación y los proveedores de mo
 - Pruebas de mutaciones anidadas, escritura concurrente durante lectura y liberación/rollback
   de conexiones.
 
-## Fase 2 — Orquestación mínima y primeros Kamis
+## Fase 2 — Mundo persistente, simulación ecológica y visualizador
+
+**Estado:** implementada y verificada. La documentación está en
+[Simulación y visualizador](simulation.md).
+
+- Motor ecológico puro y determinista con semilla, tiempo lógico y RNG derivado.
+- Regiones, especies, asentamiento, recursos, alimentación, reproducción, mortalidad,
+  capacidad de carga y extinción.
+- Representación híbrida: poblaciones agregadas e individuos con individualización.
+- Ciclos persistidos de forma atómica mediante `WorldRepository`, con historial y auditoría.
+- Instantánea JSON y puente CLI para Godot; el visualizador no accede a SQLite ni decide
+  ecología.
+- Pruebas de determinismo, persistencia, rollback, concurrencia, instantánea y puente.
+- Benchmarks reproducibles y documentados para escalas pequeña, media y grande.
+
+## Fase 3 — Orquestación mínima y primeros Kamis
 
 - Diseñar contratos de entrada/salida de Kami Sama, Naturaleza y Orden.
 - Crear un grafo LangGraph pequeño con puntos explícitos de aprobación.
 - Seleccionar un proveedor mediante una interfaz y mantener pruebas sin red.
 - Implementar memoria mínima y políticas de manejo de errores.
 - Evaluar coherencia, seguridad y coste antes de ampliar capacidades.
-
-## Fase 3 — Mundo persistente y simulación Python
-
-- Implementar una fachada de simulación y un motor inicial medible.
-- Añadir ciclo de eventos, persistencia transaccional y recuperación.
-- Incorporar ecosistemas y reglas únicamente tras definir sus invariantes.
-- Crear experimentos reproducibles y métricas de corrección y rendimiento.
 
 ## Fase 4 — Evaluación del motor Rust
 

@@ -193,3 +193,49 @@ Las decisiones se registran en formato ADR simplificado. Fecha inicial: 2026-12-
 - **Consecuencias:** en WAL un escritor puede confirmar mientras el historial se lee, pero el
   lector conserva su fotografía anterior hasta salir. No se admiten transacciones anidadas en
   una misma conexión ni se ofrece aislamiento distribuido.
+
+## ADR-020: motor puro y servicio transaccional
+
+- **Estado:** aceptada.
+- **Decisión:** separar `EcosystemEngine`, que transforma un `WorldState` en otro sin efectos
+  externos, de `SimulationService`, que abre la transacción, comprueba versiones y persiste
+  mediante `WorldRepository`. Cada ciclo genera un `CycleRecord` y eventos con `cycle_id`.
+- **Motivo:** conservar el determinismo y la testabilidad del motor sin duplicar la lógica de
+  persistencia, concurrencia y auditoría ya validada en la Fase 1.
+- **Consecuencias:** el motor puede reutilizarse en pruebas, benchmarks o una futura extensión
+  Rust. Toda escritura sigue pasando por el puerto del dominio.
+
+## ADR-021: representación híbrida agregada e individual
+
+- **Estado:** aceptada.
+- **Decisión:** representar plantas y animales comunes como poblaciones agregadas por especie
+  y región, y convertir poblaciones animales pequeñas en entidades `individual` cuando cruzan
+  `individualize_below`. Los individuos conservan `population_id`, posición, energía y salud.
+- **Motivo:** evitar simular miles de organismos irrelevantes y, a la vez, ofrecer detalle
+  observable para animales destacados y para el visualizador.
+- **Consecuencias:** la población total combina agregados e individuos. La individualización
+  está limitada por `max_individuals`; no se simula comportamiento social ni pathfinding.
+
+## ADR-022: puente JSON de corta duración y Godot sin autoridad
+
+- **Estado:** aceptada.
+- **Decisión:** comunicar Godot con Python mediante `OS.execute` sobre
+  `python -m pantheon.simulation.cli`, con JSON en `stdout` y errores en `stderr`. El
+  visualizador solo lee instantáneas y solicita `init`, `step`, `run` o `reset`.
+- **Motivo:** evitar un servidor, WebSocket o API prematuros, y mantener una única autoridad
+  sobre el estado y las reglas.
+- **Consecuencias:** cada acción abre y cierra SQLite; es adecuado para este laboratorio y
+  para pasos manuales o a velocidad limitada. Una comunicación de mayor frecuencia exigiría
+  revisar el diseño.
+
+## ADR-023: tiempo lógico y aleatoriedad derivada
+
+- **Estado:** aceptada.
+- **Decisión:** usar una época lógica fija (`2000-01-01T00:00:00Z`) más
+  `cycle_duration_seconds * cycle`, identificadores `uuid5` y un RNG por especie, ciclo y
+  etiqueta derivado de SHA-256. No usar el reloj de pared ni un RNG global compartido.
+- **Motivo:** garantizar reproducibilidad entre ejecuciones, procesos y máquinas, y evitar que
+  el orden de iteración altere los resultados.
+- **Consecuencias:** `World.created_at` sigue siendo una marca de pared para auditoría, pero no
+  participa en la simulación. Cambiar el orden de las reglas o las etiquetas del RNG cambia
+  los resultados y requiere una nueva versión del motor.

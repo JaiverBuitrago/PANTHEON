@@ -5,9 +5,10 @@ virtuales persistentes. La visión inicial contempla tres agentes: **Kami Sama**
 coordinador, **Kami de la Naturaleza** como especialista ecológico y **Kami del Orden**
 como evaluador de reglas y coherencia.
 
-> **Estado actual:** incluye infraestructura y un núcleo de dominio auditable con mundos,
-> entidades, propuestas, evaluaciones, decisiones, ejecuciones y persistencia SQLite. Los
-> agentes, la orquestación LangGraph y la simulación no están implementados.
+> **Estado actual:** incluye infraestructura, un núcleo de dominio auditable con mundos,
+> entidades, propuestas, evaluaciones, decisiones, ejecuciones y persistencia SQLite, además
+> de un motor ecológico determinista con historial de ciclos y un visualizador Godot. Los
+> agentes y la orquestación LangGraph no están implementados.
 
 ## Requisitos
 
@@ -97,6 +98,33 @@ uv run python scripts/domain_example.py
 El flujo no utiliza IA. Los contratos, reglas de concurrencia y un ejemplo con base
 persistente están documentados en [Dominio y trazabilidad](docs/domain.md).
 
+## Simulación ecológica
+
+El motor determinista se ejecuta sin interfaz gráfica mediante el puente JSON:
+
+```console
+# Crear un mundo con el escenario Green Valley
+uv run python -m pantheon.simulation.cli --db data/pantheon.db init
+
+# Avanzar diez ciclos (sustituya <uuid> por el world_id devuelto)
+uv run python -m pantheon.simulation.cli --db data/pantheon.db run --world-id <uuid> --cycles 10
+
+# Consultar la instantánea actual
+uv run python -m pantheon.simulation.cli --db data/pantheon.db snapshot --world-id <uuid>
+```
+
+El motor es puro y determinista, persiste cada ciclo de forma atómica a través del mismo
+`WorldRepository` de la Fase 1 y mantiene poblaciones agregadas o individuos según la
+configuración. Las reglas, el contrato de instantánea, los benchmarks y las limitaciones
+están en [Simulación y visualizador](docs/simulation.md).
+
+### Visualizador Godot
+
+`visualization/godot/` contiene un proyecto Godot 4.3 que dibuja el mundo con primitivas y
+controla la simulación mediante el puente CLI. Godot no accede a SQLite ni decide ecología.
+Requiere Godot instalado; consulte [Simulación y visualizador](docs/simulation.md) para los
+detalles y las variables `PANTHEON_PYTHON` y `PANTHEON_DB`.
+
 ## Ejecución con Docker
 
 Con el daemon de Docker en ejecución:
@@ -176,11 +204,12 @@ pantheon/
 │   ├── memory/              # Adaptador SQLite del puerto del dominio
 │   ├── orchestration/       # Reservado para LangGraph
 │   ├── providers/           # Reservado; sin proveedores configurados
-│   ├── simulation/          # Fachada futura del motor y extensión Rust
+│   ├── simulation/          # Motor ecológico, servicio, escenario y puente JSON
 │   └── world/               # Modelos, acciones, servicio y puerto de persistencia
 ├── tests/
 │   ├── integration/
 │   └── unit/
+├── visualization/godot/     # Proyecto Godot; presentación y control, sin autoridad
 ├── compose.yaml
 ├── Dockerfile
 ├── pyproject.toml
@@ -195,6 +224,7 @@ duplicar los archivos raíz que Docker y Compose esperan por convención.
 
 - [Arquitectura](docs/architecture.md)
 - [Dominio y trazabilidad](docs/domain.md)
+- [Simulación y visualizador](docs/simulation.md)
 - [Guía de desarrollo](docs/development.md)
 - [Decisiones técnicas](docs/decisions.md)
 - [Roadmap](docs/roadmap.md)

@@ -4,8 +4,9 @@
 
 PANTHEON se diseñará como un sistema multiagente para mundos virtuales persistentes. La Fase 1
 proporciona un núcleo de dominio independiente del universo, contratos explícitos, acciones
-genéricas y trazabilidad SQLite. No contiene agentes, orquestación LangGraph, proveedores,
-memoria de agentes, simulación ni reglas ecológicas.
+genéricas y trazabilidad SQLite. La Fase 2 añade un motor ecológico determinista, ciclos
+persistentes y un visualizador Godot que solo presenta y controla. No contiene agentes,
+orquestación LangGraph, proveedores ni memoria de agentes.
 
 La fantasía será un caso de uso posterior; ningún modelo del núcleo depende de ella.
 
@@ -22,32 +23,38 @@ La fantasía será un caso de uso posterior; ningún modelo del núcleo depende 
 | `agents` | Kami Sama, Naturaleza y Orden | No implementado |
 | `orchestration` | Grafos y políticas de coordinación | Reservado; sin LangGraph |
 | `providers` | Adaptadores de modelos | Sin proveedor seleccionado |
-| `simulation` | Fachada del motor de simulación | No implementado |
+| `simulation.engine` | Motor ecológico puro y determinista | Implementado |
+| `simulation.service` | Ciclos, transacciones e instantáneas | Implementado |
+| `simulation.cli` | Puente JSON para Godot y ejecución manual | Implementado |
+| `visualization/godot` | Presentación y control; sin autoridad ecológica | Implementado |
 | Docker | Ejecución reproducible del diagnóstico | Verificado |
 | CI | Calidad, pruebas y contenedor | Workflow preparado |
 
 ## Dependencias entre módulos
 
 ```text
-                 pantheon.world
-          ┌──────────────┼──────────────┐
-          │              │              │
-       models         actions        service
-          │              │              │
-          └──────────────┴──────┬───────┘
-                                ▼
-                     WorldRepository (puerto)
-                                ▲
-                                │ implementa
-                     pantheon.memory.sqlite
+pantheon.simulation.cli ──► pantheon.simulation.service ──► WorldRepository
+                                      │                        ▲
+                                      ▼                        │ implementa
+                            pantheon.simulation.engine   pantheon.memory.sqlite
+                                      │
+                                      ▼
+                                pantheon.world (modelos)
+
+pantheon.world.service ──────────────────────────────────► WorldRepository
 ```
 
 - `world` no importa `memory`, SQLite, LangGraph ni SDK de proveedores.
 - `WorldService` coordina casos de uso y depende del puerto `WorldRepository`.
 - `EntityActionExecutor` es puro: recibe un estado y produce otro estado más eventos.
-- El adaptador SQLite traduce filas a modelos Pydantic y no contiene reglas de aprobación.
+- `EcosystemEngine` es puro: no conoce persistencia, Godot ni el reloj de pared.
+- `SimulationService` usa el mismo `WorldRepository` y persiste cada ciclo como transición
+  atómica con su `CycleRecord` y eventos.
+- El adaptador SQLite traduce filas a modelos Pydantic y no contiene reglas de aprobación ni
+  ecología.
 - `common` solo contiene capacidades compartidas de infraestructura.
 - `agents` y `orchestration` deberán usar los contratos públicos sin mutar el estado por otra vía.
+- Godot no importa Python ni SQLite: invoca el CLI y consume JSON.
 
 ## Modelo de cambio y trazabilidad
 
@@ -76,7 +83,14 @@ solo ocurre al serializar. Cada ejecución exitosa conserva los snapshots anteri
 la decisión y los eventos causales. La versión empieza en `0` y las acciones genéricas no
 avanzan el ciclo de simulación.
 
-El detalle de los contratos, reglas y un ejemplo completo está en `docs/domain.md`.
+Los ciclos naturales son transiciones distintas de las propuestas: `SimulationService` calcula
+el siguiente estado con el motor puro y persiste un `CycleRecord` con `previous_state`,
+`resulting_state`, eventos y tiempo lógico. La versión y el ciclo aumentan en uno. Los eventos
+del ciclo se enlazan mediante `cycle_id`, que es mutuamente excluyente con la correlación de
+propuesta/ejecución.
+
+El detalle de los contratos, reglas y un ejemplo completo está en `docs/domain.md`; la
+simulación se documenta en `docs/simulation.md`.
 
 ## Acciones implementadas
 
@@ -91,10 +105,11 @@ evidencia histórica: la entidad permanece en eventos y snapshots de ejecuciones
 
 `SQLiteWorldRepository` implementa el puerto del dominio sin ORM. El esquema actual se
 normaliza en `worlds`, `world_states`, `entities` y `resources`. Las tablas `proposals`,
-`evaluations`, `decisions`, `executions` y `world_events` proporcionan auditoría.
+`evaluations`, `decisions`, `executions` y `world_events` proporcionan auditoría. La migración
+2 añade `simulation_cycles` y `world_events.cycle_id` para los ciclos naturales.
 
-Los snapshots JSON de ejecuciones son evidencia inmutable. No sustituyen al estado actual
-estructurado usado para validar acciones. `PRAGMA user_version` registra la versión del
+Los snapshots JSON de ejecuciones y ciclos son evidencia inmutable. No sustituyen al estado
+actual estructurado usado para validar acciones. `PRAGMA user_version` registra la versión del
 esquema; las migraciones se ejecutan al abrir el repositorio.
 
 ### Integridad y concurrencia
@@ -113,8 +128,8 @@ multi-nodo.
 ## Consulta del historial
 
 `WorldService.get_history(world_id)` devuelve el mundo, estado actual, propuestas,
-evaluaciones, decisiones, ejecuciones y eventos. Las consultas específicas del repositorio
-permiten recuperar entidades y registros individuales.
+evaluaciones, decisiones, ejecuciones, ciclos y eventos. Las consultas específicas del
+repositorio permiten recuperar entidades y registros individuales.
 
 Todas las consultas del historial comparten un `BEGIN DEFERRED` y, por tanto, un único
 snapshot WAL. Los escritores concurrentes no quedan bloqueados innecesariamente y no alteran
@@ -127,8 +142,10 @@ Los futuros agentes deberán producir propuestas y evaluaciones mediante interfa
 modificar tablas directamente. LangGraph podrá orquestar `WorldService` sin entrar en el
 dominio. La selección de proveedores permanece aislada en `providers`.
 
-El motor Python o Rust futuro se accederá mediante `pantheon.simulation`. Una extensión Rust
-podrá vivir en un crate separado tras evaluar PyO3/maturin; no se han añadido esas herramientas.
+El motor ecológico actual vive en `pantheon.simulation` y está aislado por una fachada pura.
+Una extensión Rust podrá vivir en un crate separado tras evaluar PyO3/maturin; no se han
+añadido esas herramientas. Godot consume instantáneas JSON y nunca sustituye al motor como
+autoridad del mundo.
 
 ## Despliegue y ejecución
 
