@@ -1,0 +1,141 @@
+{
+  "environment": {
+    "logical_cpus": 16,
+    "platform": "Windows-10-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "python": "3.11.4"
+  },
+  "results": [
+    {
+      "aggregated_organisms": 1371,
+      "average_ms": 13.5457,
+      "cycle": 100,
+      "cycles": 100,
+      "events_total": 509,
+      "individual_organisms": 0,
+      "individuals": 0,
+      "maximum_ms": 18.7425,
+      "minimum_ms": 10.853,
+      "mode": "engine",
+      "p95_ms": 17.0894,
+      "peak_python_heap_mb": 0.1096,
+      "populations": 5,
+      "regions": 4,
+      "scale": "small",
+      "species": {
+        "aggregated_population": 1371,
+        "births": 0,
+        "cycle": 100,
+        "deaths": 0,
+        "events": 0,
+        "extinctions": 0,
+        "individual_population": 0,
+        "populations": [
+          {
+            "aggregated": 1353,
+            "extinct": false,
+            "individuals": 0,
+            "kind": "plant",
+            "name": "Grass",
+            "population": 1353,
+            "species_id": "grass"
+          },
+          {
+            "aggregated": 18,
+            "extinct": false,
+            "individuals": 0,
+            "kind": "herbivore",
+            "name": "Deer",
+            "population": 18,
+            "species_id": "deer"
+          },
+          {
+            "aggregated": 0,
+            "extinct": true,
+            "individuals": 0,
+            "kind": "predator",
+            "name": "Wolf",
+            "population": 0,
+            "species_id": "wolf"
+          }
+        ],
+        "predation_deaths": 0,
+        "region_count": 4,
+        "species_count": 3,
+        "total_population": 1371,
+        "total_vegetation": 1353.03936,
+        "total_water": 399.936535,
+        "version": 100
+      },
+      "total_seconds": 1.354571,
+      "version": 100,
+      "wall_seconds": 1.373868
+    },
+    {
+      "aggregated_organisms": 1243,
+      "average_ms": 23.194,
+      "cycle": 100,
+      "cycles": 100,
+      "cycles_persisted": 100,
+      "events_total": 274,
+      "individual_organisms": 0,
+      "individuals": 0,
+      "maximum_ms": 29.4495,
+      "minimum_ms": 20.9652,
+      "mode": "persistence",
+      "p95_ms": 24.3265,
+      "peak_python_heap_mb": 0.1645,
+      "populations": 9,
+      "regions": 4,
+      "scale": "small",
+      "species": {
+        "aggregated_population": 1243,
+        "births": 0,
+        "cycle": 100,
+        "deaths": 0,
+        "events": 0,
+        "extinctions": 0,
+        "individual_population": 0,
+        "populations": [
+          {
+            "aggregated": 1200,
+            "extinct": false,
+            "individuals": 0,
+            "kind": "plant",
+            "name": "Grass",
+            "population": 1200,
+            "species_id": "grass"
+          },
+          {
+            "aggregated": 37,
+            "extinct": false,
+            "individuals": 0,
+            "kind": "herbivore",
+            "name": "Deer",
+            "population": 37,
+            "species_id": "deer"
+          },
+          {
+            "aggregated": 6,
+            "extinct": false,
+            "individuals": 0,
+            "kind": "predator",
+            "name": "Wolf",
+            "population": 6,
+            "species_id": "wolf"
+          }
+        ],
+        "predation_deaths": 0,
+        "region_count": 4,
+        "species_count": 3,
+        "total_population": 1243,
+        "total_vegetation": 1200.0,
+        "total_water": 399.936535,
+        "version": 100
+      },
+      "total_seconds": 2.319402,
+      "version": 100,
+      "wall_seconds": 2.320079
+    }
+  ]
+}
