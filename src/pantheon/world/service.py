@@ -13,6 +13,7 @@ from pantheon.world.actions import (
     ActionType,
     CreateEntityAction,
     EntityActionExecutor,
+    EntityCategory,
     UpdateEntityAttributesAction,
 )
 from pantheon.world.errors import (
@@ -28,6 +29,10 @@ from pantheon.world.errors import (
 )
 from pantheon.world.models import (
     ActionProposal,
+    BehaviorAction,
+    BehaviorMetric,
+    BehaviorOperator,
+    BehaviorRule,
     DecisionRecord,
     DecisionResult,
     Entity,
@@ -35,6 +40,7 @@ from pantheon.world.models import (
     EvaluationResult,
     ExecutionRecord,
     ResourceState,
+    SpeciesBehaviorProfile,
     World,
     WorldConfiguration,
     WorldEvent,
@@ -190,6 +196,19 @@ class WorldService:
                     action_result = ActionResult(state=resulting_state, events=events)
                     world = updated_world
                     skip_executor = True
+                elif governance_action == "program_species_behavior":
+                    resulting_state, events, updated_world = self._program_species_behavior(
+                        world,
+                        scenario,
+                        previous_state,
+                        changes,
+                        executed_at,
+                        proposal.proposal_id,
+                        execution_id,
+                    )
+                    action_result = ActionResult(state=resulting_state, events=events)
+                    world = updated_world
+                    skip_executor = True
                 else:
                     region_id = changes.pop("_region_id", None)
                     if region_id is not None:
@@ -216,6 +235,35 @@ class WorldService:
                                 ),
                                 base_world_version=proposal.base_world_version,
                             )
+            # Paso 5B: introduce_population / create_species para especies animales
+            # crean entidades individuales (kind="individual") con coordenadas 2D
+            # dentro de los bounds de la región, en lugar de una entidad population.
+            if isinstance(proposal.action, CreateEntityAction) and not skip_executor:
+                entity_draft = proposal.action.entity
+                attributes = entity_draft.attributes
+                species_id = str(attributes.get("species_id", ""))
+                species_kind = str(attributes.get("species_kind", ""))
+                region_id = str(attributes.get("region_id", ""))
+                count_val = attributes.get("count", 0)
+                count = int(count_val) if isinstance(count_val, (int, float)) else 1
+                if count <= 0:
+                    count = 1
+                if scenario is not None and species_kind in ("herbivore", "predator") and count > 0:
+                    resulting_state, events, updated_world = self._introduce_population_individuals(
+                        world,
+                        scenario,
+                        previous_state,
+                        species_id,
+                        species_kind,
+                        region_id,
+                        count,
+                        executed_at,
+                        proposal.proposal_id,
+                        execution_id,
+                    )
+                    action_result = ActionResult(state=resulting_state, events=events)
+                    world = updated_world
+                    skip_executor = True
             if not skip_executor:
                 action_result = self._action_executor.execute(
                     ActionContext(
@@ -513,6 +561,265 @@ class WorldService:
             version=previous_state.version + 1,
         )
         return resulting_state, (event,), world
+
+    def _introduce_population_individuals(
+        self,
+        world: World,
+        scenario: SimulationScenario | None,
+        previous_state: WorldState,
+        species_id: str,
+        species_kind: str,
+        region_id: str,
+        count: int,
+        executed_at: datetime,
+        proposal_id: UUID,
+        execution_id: UUID,
+    ) -> tuple[WorldState, tuple[WorldEvent, ...], World]:
+        """Crea entidades individuales (kind='individual') con coordenadas 2D
+        dentro de los bounds de la región objetivo, para especies animales."""
+        # Import locally to avoid circular dependency with pantheon.simulation.
+        from pantheon.simulation.scenario import individual_entity_id
+
+        if scenario is None:
+            raise WorldDomainError("no se pueden crear individuos sin configuración de simulación")
+
+        # Buscar la región objetivo y sus bounds
+        region_entity = None
+        for entity in previous_state.entities.values():
+            if entity.kind == "region" and entity.attributes.get("region_id") == region_id:
+                region_entity = entity
+                break
+        if region_entity is None:
+            raise WorldDomainError(f"región {region_id} no encontrada")
+
+        region_attrs = dict(region_entity.attributes)
+        bounds = region_attrs.get("bounds")
+        if bounds is None:
+            # Fallback: construir bounds desde x, y, width, height
+            bounds = {
+                "x_min": float(cast(float, region_attrs.get("x", 0))),
+                "y_min": float(cast(float, region_attrs.get("y", 0))),
+                "x_max": float(cast(float, region_attrs.get("x", 0))) + float(cast(float, region_attrs.get("width", 0))),
+                "y_max": float(cast(float, region_attrs.get("y", 0))) + float(cast(float, region_attrs.get("height", 0))),
+            }
+        bounds_dict = cast(dict[str, Any], bounds)
+
+        x_min = float(cast(float, bounds_dict.get("x_min", 0)))
+        y_min = float(cast(float, bounds_dict.get("y_min", 0)))
+        x_max = float(cast(float, bounds_dict.get("x_max", 1000)))
+        y_max = float(cast(float, bounds_dict.get("y_max", 1000)))
+
+        # Obtener la configuración de la especie para energía inicial, etc.
+        species_cfg = None
+        for s in scenario.species:
+            if s.species_id == species_id:
+                species_cfg = s
+                break
+
+        # RNG determinista basado en el mundo, ciclo y especie
+        import hashlib
+
+        digest = hashlib.sha256(
+            f"{world.world_id}:{species_id}:{region_id}:{previous_state.cycle + 1}".encode()
+        ).digest()
+        rng_seed = int.from_bytes(digest[:8], "big")
+        import random
+
+        rng = random.Random(rng_seed)
+
+        entities = dict(previous_state.entities)
+        created_entity_ids = []
+
+        for i in range(count):
+            entity_id = individual_entity_id(
+                world.world_id, species_id, region_id, previous_state.cycle + 1, i
+            )
+            x = rng.uniform(x_min, x_max)
+            y = rng.uniform(y_min, y_max)
+            initial_energy = (
+                float(species_cfg.initial_energy)
+                if species_cfg
+                else 68.0
+                if species_kind == "herbivore"
+                else 72.0
+            )
+            attrs = {
+                "species_id": species_id,
+                "species_kind": species_kind,
+                "region_id": region_id,
+                "age": 0,
+                "health": initial_energy,
+                "energy": initial_energy,
+                "hunger": round(rng.uniform(0.1, 0.4), 4),
+                "thirst": round(rng.uniform(0.1, 0.4), 4),
+                "behavior_state": "wander",
+                "target_entity_id": None,
+                "x": round(x, 2),
+                "y": round(y, 2),
+            }
+            attrs = {k: attrs[k] for k in sorted(attrs)}
+            new_entity = Entity(
+                entity_id=entity_id,
+                world_id=world.world_id,
+                category=EntityCategory.ANIMAL,
+                kind="individual",
+                name=f"{species_id} #{i + 1} @ {region_id}",
+                attributes=attrs,
+                created_at=executed_at,
+                updated_at=executed_at,
+            )
+            entities[entity_id] = new_entity
+            created_entity_ids.append(entity_id)
+
+        # Evento de auditoría
+        event = WorldEvent(
+            world_id=world.world_id,
+            cycle=previous_state.cycle,
+            event_type="population.introduced",
+            entity_ids=tuple(created_entity_ids),
+            data={
+                "species_id": species_id,
+                "species_kind": species_kind,
+                "region_id": region_id,
+                "count": count,
+            },
+            recorded_at=executed_at,
+            proposal_id=proposal_id,
+            execution_id=execution_id,
+        )
+
+        ordered_entities: dict[UUID, Entity] = {}
+        for entity_id in sorted(entities, key=str):
+            entity = entities[entity_id]
+            ordered_entities[entity_id] = Entity.model_validate(
+                {
+                    **entity.model_dump(),
+                    "attributes": {k: entity.attributes[k] for k in sorted(entity.attributes)},
+                }
+            )
+
+        resulting_state = WorldState(
+            world_id=previous_state.world_id,
+            cycle=previous_state.cycle,
+            entities=ordered_entities,
+            resources=previous_state.resources,
+            version=previous_state.version + 1,
+        )
+        return resulting_state, (event,), world
+
+    def _program_species_behavior(
+        self,
+        world: World,
+        scenario: SimulationScenario | None,
+        previous_state: WorldState,
+        changes: dict[str, Any],
+        executed_at: datetime,
+        proposal_id: UUID,
+        execution_id: UUID,
+    ) -> tuple[WorldState, tuple[WorldEvent, ...], World]:
+        """Actualiza el behavior_profile de una especie en la configuración del mundo."""
+        if scenario is None:
+            raise WorldDomainError(
+                "no se puede programar comportamiento sin configuración de simulación"
+            )
+
+        species_id = str(changes.get("species_id", ""))
+        if not species_id:
+            raise WorldDomainError("species_id es requerido para program_species_behavior")
+
+        species_list = list(scenario.species)
+        target_index = None
+        for index, species in enumerate(species_list):
+            if species.species_id == species_id:
+                target_index = index
+                break
+        if target_index is None:
+            raise WorldDomainError(
+                f"especie {species_id} no encontrada en la configuración del mundo"
+            )
+
+        species = species_list[target_index]
+
+        # Construir el nuevo behavior_profile a partir del actual y los cambios
+        current_bp: dict[str, Any] = {}
+        if species.behavior_profile is not None:
+            current_bp = dict(species.behavior_profile)
+
+        bp_update: dict[str, Any] = {}
+        speed = changes.get("speed")
+        if speed is not None:
+            value = float(speed)
+            if not 2.0 <= value <= 40.0:
+                raise WorldDomainError("speed debe estar entre 2.0 y 40.0")
+            bp_update["speed"] = value
+        vision_radius = changes.get("vision_radius")
+        if vision_radius is not None:
+            value = float(vision_radius)
+            if not 20.0 <= value <= 250.0:
+                raise WorldDomainError("vision_radius debe estar entre 20.0 y 250.0")
+            bp_update["vision_radius"] = value
+        pack_hunting = changes.get("pack_hunting")
+        if pack_hunting is not None:
+            bp_update["pack_hunting"] = bool(pack_hunting)
+        energy_cost_move = changes.get("energy_cost_move")
+        if energy_cost_move is not None:
+            value = float(energy_cost_move)
+            if not 0.005 <= value <= 0.1:
+                raise WorldDomainError("energy_cost_move debe estar entre 0.005 y 0.1")
+            bp_update["energy_cost_move"] = value
+        rules = changes.get("rules")
+        if rules is not None:
+            validated_rules = []
+            for rule_dict in rules:
+                rule = BehaviorRule(
+                    priority=int(rule_dict["priority"]),
+                    metric=BehaviorMetric(rule_dict["metric"]),
+                    operator=BehaviorOperator(rule_dict["operator"]),
+                    threshold=float(rule_dict["threshold"]),
+                    action=BehaviorAction(rule_dict["action"]),
+                    target_biome=rule_dict.get("target_biome"),
+                )
+                validated_rules.append(rule)
+            bp_update["rules"] = tuple(validated_rules)
+
+        new_bp = {**current_bp, **bp_update}
+        new_profile = SpeciesBehaviorProfile.model_validate(new_bp)
+
+        updated_species = species.model_copy(update={"behavior_profile": new_profile})
+        species_list[target_index] = updated_species
+        new_settings = dict(world.configuration.settings)
+        new_settings["simulation"] = scenario.model_copy(
+            update={"species": tuple(species_list)}
+        ).model_dump(mode="json")
+        updated_world = world.model_copy(
+            update={
+                "configuration": world.configuration.model_copy(update={"settings": new_settings})
+            }
+        )
+
+        # Evento de auditoría
+        event = WorldEvent(
+            world_id=world.world_id,
+            cycle=previous_state.cycle,
+            event_type="species.behavior_programmed",
+            entity_ids=(),
+            data={
+                "species_id": species_id,
+                "changes": bp_update,
+            },
+            recorded_at=executed_at,
+            proposal_id=proposal_id,
+            execution_id=execution_id,
+        )
+
+        resulting_state = WorldState(
+            world_id=previous_state.world_id,
+            cycle=previous_state.cycle,
+            entities=previous_state.entities,
+            resources=previous_state.resources,
+            version=previous_state.version + 1,
+        )
+        return resulting_state, (event,), updated_world
 
     def record_event(self, event: WorldEvent) -> WorldEvent:
         """Record an external occurrence without changing state or impersonating an execution."""

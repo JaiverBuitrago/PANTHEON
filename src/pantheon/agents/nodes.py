@@ -146,6 +146,7 @@ class KamiSamaNode:
             ' - "create_species": registrar una nueva especie y poblarla inicialmente en una región.\n'
             ' - "tune_species_traits": ajustar reproduction_rate, mortality_rate o food_requirement de una especie existente.\n'
             ' - "relocate_population": mover individuos de una especie de una región origen a otra región destino.\n'
+            ' - "program_species_behavior": actualizar velocidad, visión, caza en manada, costo de movimiento y reglas de comportamiento de una especie existente.\n'
             "\nINTERVENCIONES PREVIAS (memoria histórica):\n"
             f"{history_text}\n"
             "INSTRUCCIONES DE MEMORIA:\n"
@@ -161,15 +162,19 @@ class KamiSamaNode:
             "proactivamente cuando los herbívoros superen ~25-30 individuos en una región, antes de que agoten la vegetación.\n"
             "- Si los herbívoros superan ~25-30 individuos en una región sin depredadores, introduce una población de wolf "
             "en esa región para restaurar el equilibrio depredador-presa.\n"
+            "- Si los lobos pasan hambre o no encuentran presa, usa program_species_behavior para subir pack_hunting=True "
+            "o aumentar vision_radius de los lobos.\n"
+            "- Si los ciervos mueren de sed o depredación, usa program_species_behavior para subir vision_radius "
+            "o bajar el umbral de thirst de los ciervos.\n"
             "- registered_species (configuración del mundo) lista TODAS las especies válidas, incluso si su población "
             "actual en species_status es 0. Para reintroducir una especie que ya aparece en registered_species "
             "(como grass, deer o wolf), usa introduce_population, NO create_species. "
             "- Reserva create_species únicamente para especies cuyo species_id NO exista en registered_species.\n"
             "Esquema JSON exacto (responde SOLO con este JSON):\n"
             "{\n"
-            '  "action": "no_action | introduce_population | adjust_region_resource | create_species | tune_species_traits | relocate_population",\n'
+            '  "action": "no_action | introduce_population | adjust_region_resource | create_species | tune_species_traits | relocate_population | program_species_behavior",\n'
             '  "region_id": "string (requerido para introduce_population, adjust_region_resource, create_species)",\n'
-            '  "species_id": "string (requerido para introduce_population, create_species, tune_species_traits o relocate_population)",\n'
+            '  "species_id": "string (requerido para introduce_population, create_species, tune_species_traits, relocate_population o program_species_behavior)",\n'
             '  "source_region_id": "string (requerido para relocate_population: región de origen)",\n'
             '  "target_region_id": "string (requerido para relocate_population: región de destino)",\n'
             '  "count": "integer > 0 (requerido para introduce_population y relocate_population)",\n'
@@ -181,6 +186,11 @@ class KamiSamaNode:
             '  "new_reproduction_rate": "float 0.01-0.95 (requerido para create_species o tune_species_traits)",\n'
             '  "new_mortality_rate": "float 0.01-0.95 (requerido para create_species o tune_species_traits)",\n'
             '  "food_requirement": "float >= 0 (opcional para tune_species_traits)",\n'
+            '  "speed": "float 2.0-40.0 (opcional para program_species_behavior)",\n'
+            '  "vision_radius": "float 20.0-250.0 (opcional para program_species_behavior)",\n'
+            '  "pack_hunting": "bool (opcional para program_species_behavior)",\n'
+            '  "energy_cost_move": "float 0.005-0.1 (opcional para program_species_behavior)",\n'
+            '  "rules": "lista de reglas de comportamiento (opcional para program_species_behavior)",\n'
             '  "justification": "string en español (requerido)"\n'
             "}\n"
             f"Estado actual (ciclo {state.cycle}, versión {state.version}):\n"
@@ -331,6 +341,28 @@ class KamiSamaNode:
                     "relocate_count": proposal.count,
                 },
             )
+        elif proposal.action == "program_species_behavior":
+            if proposal.species_id is None:
+                raise _ProposalError("species_id es requerido para program_species_behavior")
+            behavior_changes: dict[str, Any] = {
+                "_governance_action": "program_species_behavior",
+                "species_id": proposal.species_id,
+            }
+            if proposal.speed is not None:
+                behavior_changes["speed"] = float(proposal.speed)
+            if proposal.vision_radius is not None:
+                behavior_changes["vision_radius"] = float(proposal.vision_radius)
+            if proposal.pack_hunting is not None:
+                behavior_changes["pack_hunting"] = bool(proposal.pack_hunting)
+            if proposal.energy_cost_move is not None:
+                behavior_changes["energy_cost_move"] = float(proposal.energy_cost_move)
+            if proposal.rules is not None:
+                behavior_changes["rules"] = proposal.rules
+            action = UpdateEntityAttributesAction(
+                action_type=ActionType.UPDATE_ENTITY_ATTRIBUTES,
+                entity_id=UUID(int=0),  # placeholder; resolved at execution
+                changes=behavior_changes,
+            )
         else:
             raise _ProposalError(f"acción no soportada: {proposal.action}")
 
@@ -411,6 +443,9 @@ class KamiNaturalezaNode:
             "y la región origen muestra sobrepastoreo o inanición.\n"
             "- Si hay sobrepastoreo (herbívoros altos, vegetación cayendo) o inanición, prioriza "
             "relocate_population o tune_species_traits sobre crear más herbívoros.\n"
+            "- program_species_behavior: aprueba si speed está en [2.0, 40.0], vision_radius en [20.0, 250.0], "
+            "energy_cost_move en [0.005, 0.1], y las reglas tienen métrica/operador/threshold/acción válidos.\n"
+            "- Herbívoros nunca deben tener acción hunt_prey en sus reglas; si lo tienen, recházala.\n"
             "- registered_species (configuración del mundo) lista todas las especies válidas, incluso si su población "
             "actual en species_status es 0. Para reintroducir una especie que ya aparece en registered_species "
             "(como grass, deer o wolf), usa introduce_population, NO create_species. "
@@ -532,6 +567,8 @@ class KamiOrdenNode:
             "- relocate_population: species_id debe existir; source_region_id y target_region_id deben "
             "  ser regiones distintas y existentes; count debe ser > 0 y no exceder la población "
             "  disponible en la región origen (si hay menos, se traslada lo disponible).\n"
+            "- program_species_behavior: speed debe estar en [2.0, 40.0]; vision_radius en [20.0, 250.0]; "
+            "  energy_cost_move en [0.005, 0.1]; cada regla debe tener metric, operator, threshold y action válidos.\n"
             "- registered_species (configuración del mundo) lista todas las especies válidas, incluso si su población "
             "actual en species_status es 0. Para reintroducir una especie que ya aparece en registered_species "
             "(como grass, deer o wolf), usa introduce_population, NO create_species. "

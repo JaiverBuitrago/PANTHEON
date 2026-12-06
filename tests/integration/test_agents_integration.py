@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from http.client import HTTPConnection
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -1291,6 +1293,303 @@ def test_governance_turn_no_action_sanitized(
     assert world is not None
     assert world.state_version == 0
     assert len(tmp_repository.list_executions(world_id)) == 0
+
+
+# =============================================================================
+# Paso 5B: Tests para program_species_behavior y individuos 2D
+# =============================================================================
+
+
+def test_program_species_behavior_validated_and_persisted(
+    tmp_repository: SQLiteWorldRepository, agent_config: AgentConfig
+) -> None:
+    """program_species_behavior valida límites, rechaza hunt_prey en herbívoros y persiste."""
+    world_id = _create_world_with_scenario(tmp_repository, default_scenario(seed=11))
+    service = KamiGovernanceService.with_fake_llm(
+        tmp_repository,
+        agent_config,
+        responses={
+            "test-sama": {
+                "action": "program_species_behavior",
+                "species_id": "wolf",
+                "speed": 25.0,
+                "vision_radius": 150.0,
+                "pack_hunting": True,
+                "energy_cost_move": 0.08,
+                "justification": "Ajustar rasgos de lobo para mejor caza en manada.",
+            },
+            "test-naturaleza": {
+                "evaluator": "kami_naturaleza",
+                "approved": True,
+                "risk_level": "low",
+                "reasoning": "Ajuste de rasgos válido para lobo.",
+            },
+            "test-orden": {
+                "evaluator": "kami_orden",
+                "approved": True,
+                "risk_level": "low",
+                "reasoning": "Límites físicos respetados.",
+            },
+        },
+    )
+
+    report = asyncio.run(
+        service.run_governance_turn(
+            world_id=world_id,
+            cycle=0,
+            version=0,
+            world_summary={},
+        )
+    )
+
+    assert report["executed"] is True
+    assert report["decision"]["result"] == DecisionResult.APPROVED.value
+    assert len(report["errors"]) == 0, report["errors"]
+
+    # Verificar que el behavior_profile se persistió en la configuración del mundo
+    world = tmp_repository.get_world(world_id)
+    assert world is not None
+    scenario_raw = world.configuration.settings.get("simulation")
+    scenario = SimulationScenario.model_validate(thaw_value(scenario_raw))
+    wolf = next(s for s in scenario.species if s.species_id == "wolf")
+    assert wolf.behavior_profile is not None
+    bp = wolf.behavior_profile
+    assert bp["speed"] == 25.0
+    assert bp["vision_radius"] == 150.0
+    assert bp["pack_hunting"] is True
+    assert bp["energy_cost_move"] == 0.08
+
+
+def test_program_species_behavior_rejects_herbivore_hunt_prey(
+    tmp_repository: SQLiteWorldRepository, agent_config: AgentConfig
+) -> None:
+    """program_species_behavior con hunt_prey en herbívoro debe ser rechazado."""
+    world_id = _create_world_with_scenario(tmp_repository, default_scenario(seed=11))
+    service = KamiGovernanceService.with_fake_llm(
+        tmp_repository,
+        agent_config,
+        responses={
+            "test-sama": {
+                "action": "program_species_behavior",
+                "species_id": "deer",
+                "rules": [
+                    {
+                        "priority": 1,
+                        "metric": "hunger",
+                        "operator": ">",
+                        "threshold": 0.5,
+                        "action": "hunt_prey",
+                        "target_biome": None,
+                    }
+                ],
+                "justification": "Intentar hacer ciervos cazadores.",
+            },
+            "test-naturaleza": {
+                "evaluator": "kami_naturaleza",
+                "approved": False,
+                "risk_level": "high",
+                "reasoning": "Herbívoros no deben cazar.",
+            },
+            "test-orden": {
+                "evaluator": "kami_orden",
+                "approved": True,
+                "risk_level": "low",
+                "reasoning": "Límites físicos OK.",
+            },
+        },
+    )
+
+    report = asyncio.run(
+        service.run_governance_turn(
+            world_id=world_id,
+            cycle=0,
+            version=0,
+            world_summary={},
+        )
+    )
+
+    assert report["executed"] is False
+    assert report["decision"]["result"] == DecisionResult.REJECTED.value
+
+
+def test_introduce_population_creates_individuals_2d(
+    tmp_repository: SQLiteWorldRepository, agent_config: AgentConfig
+) -> None:
+    """introduce_population crea individuos 2D dentro de bounds de la región."""
+    from pantheon.simulation.models import RegionConfig, SpeciesConfig, SpeciesKind, Terrain
+
+    scenario = SimulationScenario(
+        scenario_id="introduce_2d_test",
+        name="Introduce 2D Test",
+        seed=11,
+        cycle_duration_seconds=3600,
+        map_width=16,
+        map_height=16,
+        regions=(
+            RegionConfig(
+                region_id="south_grassland",
+                name="South Grassland",
+                x=0,
+                y=0,
+                width=16,
+                height=16,
+                terrain=Terrain.GRASSLAND,
+                water_capacity=100,
+                initial_water=50,
+                water_replenishment=0.1,
+                plant_capacity=900,
+                initial_plant_biomass=600,
+            ),
+        ),
+        species=(
+            SpeciesConfig(
+                species_id="grass",
+                name="Grass",
+                kind=SpeciesKind.PLANT,
+                reproduction_rate=0.22,
+                mortality_rate=0.015,
+                max_age=1000,
+            ),
+            SpeciesConfig(
+                species_id="deer",
+                name="Deer",
+                kind=SpeciesKind.HERBIVORE,
+                initial_population=0,
+                max_population=100,
+                reproduction_rate=0.16,
+                mortality_rate=0.045,
+                consumption_rate=1.6,
+                energy_gain=16,
+                energy_cost=7,
+                starvation_threshold=28,
+                initial_energy=68,
+                max_age=24,
+            ),
+        ),
+    )
+    world_id = _create_world_with_scenario(tmp_repository, scenario)
+    service = KamiGovernanceService.with_fake_llm(
+        tmp_repository,
+        agent_config,
+        responses={
+            "test-sama": {
+                "action": "introduce_population",
+                "region_id": "south_grassland",
+                "species_id": "deer",
+                "count": 5,
+                "justification": "Introducir ciervos como individuos 2D.",
+            },
+            "test-naturaleza": {
+                "evaluator": "kami_naturaleza",
+                "approved": True,
+                "risk_level": "low",
+                "reasoning": "Capacidad de carga suficiente.",
+            },
+            "test-orden": {
+                "evaluator": "kami_orden",
+                "approved": True,
+                "risk_level": "low",
+                "reasoning": "Cumple límites físicos.",
+            },
+        },
+    )
+
+    report = asyncio.run(
+        service.run_governance_turn(
+            world_id=world_id,
+            cycle=0,
+            version=0,
+            world_summary={},
+        )
+    )
+
+    assert report["executed"] is True
+    assert report["decision"]["result"] == DecisionResult.APPROVED.value
+
+    # Verificar que se crearon individuos 2D en la base de datos
+    state = tmp_repository.get_world_state(world_id)
+    assert state is not None
+    deer_individuals = [
+        e
+        for e in state.entities.values()
+        if e.kind == "individual"
+        and e.attributes.get("species_id") == "deer"
+        and e.attributes.get("region_id") == "south_grassland"
+    ]
+    assert len(deer_individuals) == 5
+
+    # Verificar que todos tienen coordenadas 2D dentro de bounds (0-16, 0-16)
+    for ind in deer_individuals:
+        attrs = ind.attributes
+        assert "x" in attrs and "y" in attrs
+        assert 0 <= attrs["x"] <= 16
+        assert 0 <= attrs["y"] <= 16
+        assert 0 <= attrs["hunger"] <= 1
+        assert 0 <= attrs["thirst"] <= 1
+        assert attrs["energy"] == 68.0
+        assert attrs["behavior_state"] == "wander"
+        assert attrs["target_entity_id"] is None
+
+
+def test_api_state_endpoint_includes_individuals_and_regions(
+    tmp_repository: SQLiteWorldRepository,
+) -> None:
+    """GET /worlds/{world_id}/state devuelve regiones con bounds/water_sources e individuos 2D."""
+    from pantheon.api.server import GovernanceServer
+
+    scenario = default_scenario(seed=11)
+    world_id = _create_world_with_scenario(tmp_repository, scenario)
+
+    server = GovernanceServer(tmp_repository, host="127.0.0.1", port=0)
+    server.start()
+    try:
+        port = server._port
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", f"/worlds/{world_id}/state")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        data = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+
+        # Verificar map_bounds
+        assert data["map_bounds"] == [0, 0, 1000, 1000]
+
+        # Verificar regiones con bounds y water_sources
+        region_ids = {r["region_id"] for r in data["regions"]}
+        assert "north_forest" in region_ids
+        assert "south_grassland" in region_ids
+        assert "lake" in region_ids
+        assert "east_plains" in region_ids
+
+        north_forest = next(r for r in data["regions"] if r["region_id"] == "north_forest")
+        assert "bounds" in north_forest
+        assert "water_sources" in north_forest
+        assert north_forest["bounds"]["x_min"] == 0.0
+        assert north_forest["bounds"]["y_max"] == 500.0
+        assert len(north_forest["water_sources"]) == 2
+
+        # Verificar individuos con coordenadas 2D y behavior_state
+        individuals = data["individuals"]
+        assert len(individuals) > 0
+        for ind in individuals:
+            assert "x" in ind and "y" in ind
+            assert "hunger" in ind and "thirst" in ind and "energy" in ind
+            assert "behavior_state" in ind
+            assert ind["behavior_state"] in (
+                "seek_water",
+                "graze",
+                "hunt_prey",
+                "flee_predator",
+                "rest",
+                "wander",
+            )
+
+        # Verificar behavior_summary
+        assert "behavior_summary" in data
+        total_in_summary = sum(data["behavior_summary"].values())
+        assert total_in_summary == len(individuals)
+    finally:
+        server.stop()
 
 
 def test_relocate_population_finds_by_species_and_region(

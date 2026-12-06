@@ -43,45 +43,67 @@ def get_world_overview(world_id: UUID, repository: SQLiteWorldRepository) -> dic
 
         # Build species status from current populations. Plants use biomass
         # instead of count (a plant with 0 count but 2415 biomass is active,
-        # not extinct).
+        # not extinct). Individuals (Paso 5A) se cuentan como 1 cada uno.
         species_status: list[dict[str, Any]] = []
         seen_species: set[str] = set()
         for entity in state.entities.values():
-            if entity.kind != "population":
-                continue
-            species_id = text(entity.attributes.get("species_id"))
-            if not species_id or species_id in seen_species:
-                continue
-            seen_species.add(species_id)
-            species_kind = text(entity.attributes.get("species_kind"))
-            count = integer(entity.attributes.get("count"))
-            biomass = number(entity.attributes.get("biomass"))
-            if species_kind == "plant":
-                # For plants, biomass is the meaningful quantity.
-                effective_count = round(biomass)
-                if biomass <= 0:
-                    status = "extinct"
-                elif biomass <= 2:
-                    status = "critical"
+            if entity.kind == "population":
+                species_id = text(entity.attributes.get("species_id"))
+                if not species_id or species_id in seen_species:
+                    continue
+                seen_species.add(species_id)
+                species_kind = text(entity.attributes.get("species_kind"))
+                count = integer(entity.attributes.get("count"))
+                biomass = number(entity.attributes.get("biomass"))
+                if species_kind == "plant":
+                    # For plants, biomass is the meaningful quantity.
+                    effective_count = round(biomass)
+                    if biomass <= 0:
+                        status = "extinct"
+                    elif biomass <= 2:
+                        status = "critical"
+                    else:
+                        status = "active"
                 else:
-                    status = "active"
-            else:
-                effective_count = count
+                    effective_count = count
+                    if count <= 0:
+                        status = "extinct"
+                    elif count <= 2:
+                        status = "critical"
+                    else:
+                        status = "active"
+                species_status.append(
+                    {
+                        "species_id": species_id,
+                        "species_kind": species_kind,
+                        "count": effective_count,
+                        "biomass": biomass,
+                        "status": status,
+                    }
+                )
+            elif entity.kind == "individual":
+                species_id = text(entity.attributes.get("species_id"))
+                if not species_id or species_id in seen_species:
+                    continue
+                seen_species.add(species_id)
+                species_kind = text(entity.attributes.get("species_kind"))
+                # Contar individuos de esta especie en todo el mundo
+                count = _species_count_at_state(state.entities, species_id)
                 if count <= 0:
                     status = "extinct"
                 elif count <= 2:
                     status = "critical"
                 else:
                     status = "active"
-            species_status.append(
-                {
-                    "species_id": species_id,
-                    "species_kind": species_kind,
-                    "count": effective_count,
-                    "biomass": biomass,
-                    "status": status,
-                }
-            )
+                species_status.append(
+                    {
+                        "species_id": species_id,
+                        "species_kind": species_kind,
+                        "count": count,
+                        "biomass": 0.0,
+                        "status": status,
+                    }
+                )
 
         # Lista explícita de especies registradas en la configuración del mundo
         # (incluye aquellas con población 0 / extintas localmente). Los Kamis
@@ -102,6 +124,7 @@ def get_world_overview(world_id: UUID, repository: SQLiteWorldRepository) -> dic
                                 "reproduction_rate": species.reproduction_rate,
                                 "mortality_rate": species.mortality_rate,
                                 "food_requirement": species.food_requirement,
+                                "behavior_profile": species.behavior_profile,
                             }
                         )
                 except Exception:
@@ -227,19 +250,25 @@ def _state_from_world_state(
     }
 
 
-def _species_count_at_state(entities: dict[UUID, Entity], species_id: str) -> int:
-    """Return total count (animals) or effective count (plants via biomass) for a species."""
+def _species_count_at_state(entities: Mapping[UUID, Entity], species_id: str) -> int:
+    """Return total count (animals) or effective count (plants via biomass) for a species.
+
+    Cuenta tanto entidades population como individual para especies animales.
+    """
     total = 0
     for entity in entities.values():
-        if entity.kind != "population":
-            continue
-        if text(entity.attributes.get("species_id")) != species_id:
-            continue
-        species_kind = text(entity.attributes.get("species_kind"))
-        if species_kind == "plant":
-            total += round(number(entity.attributes.get("biomass")))
-        else:
-            total += integer(entity.attributes.get("count"))
+        if entity.kind == "population":
+            if text(entity.attributes.get("species_id")) != species_id:
+                continue
+            species_kind = text(entity.attributes.get("species_kind"))
+            if species_kind == "plant":
+                total += round(number(entity.attributes.get("biomass")))
+            else:
+                total += integer(entity.attributes.get("count"))
+        elif entity.kind == "individual":
+            if text(entity.attributes.get("species_id")) != species_id:
+                continue
+            total += 1
     return total
 
 
@@ -416,10 +445,30 @@ def _get_ecological_trends(
             if data.get(cause):
                 mortality_causes[cause] = mortality_causes.get(cause, 0) + int(data[cause])
 
+    # behavior_breakdown: cuántos individuos están en cada behavior_state (estado actual).
+    behavior_breakdown: dict[str, int] = {
+        "seek_water": 0,
+        "graze": 0,
+        "hunt_prey": 0,
+        "flee_predator": 0,
+        "rest": 0,
+        "wander": 0,
+    }
+    if states:
+        last_entities = states[-1]["entities"]
+        for entity in last_entities.values():
+            if entity.kind == "individual":
+                bs = text(entity.attributes.get("behavior_state", "wander"))
+                if bs in behavior_breakdown:
+                    behavior_breakdown[bs] += 1
+                else:
+                    behavior_breakdown[bs] = 1
+
     return {
         "species_trends": species_trends,
         "regional_pressure": regional_pressure,
         "mortality_causes": mortality_causes,
+        "behavior_breakdown": behavior_breakdown,
     }
 
 

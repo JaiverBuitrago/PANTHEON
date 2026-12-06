@@ -20,6 +20,15 @@ from pantheon.memory.sqlite import SQLiteWorldRepository
 from pantheon.world.models import ResourceState
 
 
+def _to_plain(value: Any) -> Any:
+    """Convierte MappingProxyType/tuple a dict/list para serialización JSON."""
+    if isinstance(value, Mapping):
+        return {k: _to_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain(v) for v in value]
+    return value
+
+
 def _to_float(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)
@@ -68,20 +77,23 @@ class _Handler(BaseHTTPRequestHandler):
         regions: list[dict[str, Any]] = []
         resources: dict[str, Any] = {}
         populations: list[dict[str, Any]] = []
+        individuals: list[dict[str, Any]] = []
+        behavior_counts: dict[str, int] = {}
         for entity in entities:
+            attr = _to_plain(dict(entity.attributes))
             if entity.kind == "region":
                 regions.append(
                     {
-                        "region_id": str(entity.attributes.get("region_id", "")),
+                        "region_id": str(attr.get("region_id", "")),
                         "name": entity.name,
-                        "vegetation": _to_float(entity.attributes.get("vegetation", 0)),
-                        "water": _to_float(entity.attributes.get("water", 0)),
-                        "wildlife": _to_int(entity.attributes.get("wildlife", 0)),
-                        "terrain": str(entity.attributes.get("terrain", "")),
+                        "biome": str(attr.get("terrain", "")),
+                        "bounds": attr.get("bounds", {}),
+                        "water_sources": attr.get("water_sources", []),
+                        "vegetation": _to_float(attr.get("vegetation", 0)),
+                        "water": _to_float(attr.get("water", 0)),
                     }
                 )
             elif entity.kind == "population":
-                attr = entity.attributes
                 populations.append(
                     {
                         "species_id": str(attr.get("species_id", "")),
@@ -91,6 +103,25 @@ class _Handler(BaseHTTPRequestHandler):
                         "biomass": _to_float(attr.get("biomass", 0)),
                     }
                 )
+            elif entity.kind == "individual":
+                bs = str(attr.get("behavior_state", "wander"))
+                behavior_counts[bs] = behavior_counts.get(bs, 0) + 1
+                individuals.append(
+                    {
+                        "entity_id": str(entity.entity_id),
+                        "species_id": str(attr.get("species_id", "")),
+                        "region_id": str(attr.get("region_id", "")),
+                        "x": _to_float(attr.get("x", 0)),
+                        "y": _to_float(attr.get("y", 0)),
+                        "hunger": _to_float(attr.get("hunger", 0)),
+                        "thirst": _to_float(attr.get("thirst", 0)),
+                        "energy": _to_float(attr.get("energy", 0)),
+                        "behavior_state": bs,
+                        "target_entity_id": str(attr.get("target_entity_id", ""))
+                        if attr.get("target_entity_id")
+                        else None,
+                    }
+                )
             elif entity.kind == "resource":
                 resources[str(entity.attributes.get("resource_type", entity.kind))] = _to_float(
                     entity.attributes.get("quantity", 0)
@@ -98,8 +129,11 @@ class _Handler(BaseHTTPRequestHandler):
         return {
             "cycle": state.cycle,
             "version": state.version,
+            "map_bounds": [0, 0, 1000, 1000],
             "regions": regions,
             "populations": populations,
+            "individuals": individuals,
+            "behavior_summary": behavior_counts,
             "resources": resources,
         }
 

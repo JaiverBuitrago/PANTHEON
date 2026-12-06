@@ -11,7 +11,7 @@ class KamiProposal(BaseModel):
     """Structured proposal emitted by Kami Sama."""
 
     action: str = Field(
-        description="Tipo de acción de gobernanza permitida: no_action, introduce_population, adjust_region_resource, create_species, tune_species_traits, relocate_population.",
+        description="Tipo de acción de gobernanza permitida: no_action, introduce_population, adjust_region_resource, create_species, tune_species_traits, relocate_population, program_species_behavior.",
     )
     region_id: str | None = Field(
         default=None,
@@ -74,6 +74,33 @@ class KamiProposal(BaseModel):
         min_length=1,
         description="Región destino para relocate_population.",
     )
+    # --- program_species_behavior fields ---
+    speed: float | None = Field(
+        default=None,
+        ge=2.0,
+        le=40.0,
+        description="Velocidad de movimiento (unidades/ciclo) para program_species_behavior.",
+    )
+    vision_radius: float | None = Field(
+        default=None,
+        ge=20.0,
+        le=250.0,
+        description="Radio de detección (unidades del plano 2D) para program_species_behavior.",
+    )
+    pack_hunting: bool | None = Field(
+        default=None,
+        description="Si cazan en manada para program_species_behavior.",
+    )
+    energy_cost_move: float | None = Field(
+        default=None,
+        ge=0.005,
+        le=0.1,
+        description="Costo energético por unidad de movimiento para program_species_behavior.",
+    )
+    rules: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Lista ordenada de reglas de comportamiento para program_species_behavior. Cada regla: {priority, metric, operator, threshold, action, target_biome?}.",
+    )
     justification: str = Field(
         min_length=1,
         max_length=2000,
@@ -107,6 +134,11 @@ class KamiProposal(BaseModel):
                 "new_reproduction_rate",
                 "new_mortality_rate",
                 "food_requirement",
+                "speed",
+                "vision_radius",
+                "pack_hunting",
+                "energy_cost_move",
+                "rules",
             ):
                 if field in data:
                     data[field] = None
@@ -168,6 +200,54 @@ class KamiProposal(BaseModel):
                 raise ValueError("target_region_id es requerido para relocate_population")
             if self.count is None or self.count <= 0:
                 raise ValueError("count debe ser mayor que 0 para relocate_population")
+        elif action == "program_species_behavior":
+            if not self.species_id:
+                raise ValueError("species_id es requerido para program_species_behavior")
+            if self.speed is not None and (self.speed < 2.0 or self.speed > 40.0):
+                raise ValueError("speed debe estar entre 2.0 y 40.0")
+            if self.vision_radius is not None and (
+                self.vision_radius < 20.0 or self.vision_radius > 250.0
+            ):
+                raise ValueError("vision_radius debe estar entre 20.0 y 250.0")
+            if self.energy_cost_move is not None and (
+                self.energy_cost_move < 0.005 or self.energy_cost_move > 0.1
+            ):
+                raise ValueError("energy_cost_move debe estar entre 0.005 y 0.1")
+            if self.rules is not None:
+                for rule in self.rules:
+                    if not isinstance(rule, dict):
+                        raise ValueError(
+                            "cada regla debe ser un objeto con priority, metric, operator, threshold y action"
+                        )
+                    if (
+                        "metric" not in rule
+                        or "operator" not in rule
+                        or "threshold" not in rule
+                        or "action" not in rule
+                    ):
+                        raise ValueError(
+                            "cada regla debe tener metric, operator, threshold y action"
+                        )
+                    if rule["metric"] not in (
+                        "thirst",
+                        "hunger",
+                        "energy",
+                        "predator_distance",
+                        "prey_distance",
+                        "always",
+                    ):
+                        raise ValueError(f"métrica de regla inválida: {rule['metric']}")
+                    if rule["operator"] not in (">", "<", ">=", "<="):
+                        raise ValueError(f"operador de regla inválido: {rule['operator']}")
+                    if rule["action"] not in (
+                        "seek_water",
+                        "graze",
+                        "hunt_prey",
+                        "flee_predator",
+                        "rest",
+                        "wander",
+                    ):
+                        raise ValueError(f"acción de regla inválida: {rule['action']}")
         return self
 
 
