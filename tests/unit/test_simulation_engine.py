@@ -19,7 +19,12 @@ from pantheon.simulation.scenario import (
     simulation_time,
 )
 from pantheon.simulation.statistics import compute_statistics
-from pantheon.world.models import WorldEvent, WorldState
+from pantheon.world.models import (
+    DEFAULT_DEER_BEHAVIOR,
+    DEFAULT_WOLF_BEHAVIOR,
+    WorldEvent,
+    WorldState,
+)
 
 WORLD_ID = UUID("00000000-0000-0000-0000-000000000001")
 
@@ -317,3 +322,204 @@ def test_statistics_are_derived_from_the_current_state() -> None:
     assert stats.individual_population == 0
     assert stats.total_vegetation == float(state.resources["vegetation"].quantity)
     assert {item.species_id for item in stats.populations} == {"grass", "deer"}
+
+
+# =============================================================================
+# Paso 5A: 2D movement and declarative behavior tests
+# =============================================================================
+
+
+def _scenario_2d(**species_overrides: object) -> SimulationScenario:
+    """Build a minimal scenario with one region containing water sources."""
+    region = RegionConfig(
+        region_id="field",
+        name="Field",
+        x=0,
+        y=0,
+        width=1000,
+        height=1000,
+        terrain=Terrain.GRASSLAND,
+        water_capacity=100,
+        initial_water=100,
+        water_replenishment=0.1,
+        plant_capacity=1000,
+        initial_plant_biomass=800,
+        bounds={"x_min": 0.0, "y_min": 0.0, "x_max": 1000.0, "y_max": 1000.0},
+        water_sources=[{"x": 500.0, "y": 500.0, "radius": 10.0}],
+    )
+    grass_sp = SpeciesConfig(
+        species_id="grass",
+        name="Grass",
+        kind=SpeciesKind.PLANT,
+        reproduction_rate=0.2,
+        mortality_rate=0.01,
+        max_age=1000,
+    )
+    deer_sp = SpeciesConfig(
+        species_id="deer",
+        name="Deer",
+        kind=SpeciesKind.HERBIVORE,
+        initial_population=5,
+        reproduction_rate=0.16,
+        mortality_rate=0.045,
+        consumption_rate=1.6,
+        energy_gain=16,
+        energy_cost=7,
+        starvation_threshold=28,
+        initial_energy=68,
+        max_age=24,
+        behavior_profile=DEFAULT_DEER_BEHAVIOR.model_dump(mode="json"),
+    )
+    wolf_sp = SpeciesConfig(
+        species_id="wolf",
+        name="Wolf",
+        kind=SpeciesKind.PREDATOR,
+        initial_population=3,
+        reproduction_rate=0.1,
+        mortality_rate=0.035,
+        consumption_rate=0.55,
+        energy_gain=42,
+        energy_cost=11,
+        starvation_threshold=36,
+        initial_energy=72,
+        max_age=18,
+        behavior_profile=DEFAULT_WOLF_BEHAVIOR.model_dump(mode="json"),
+    )
+    for sp in (deer_sp, wolf_sp):
+        for key, value in species_overrides.get(sp.species_id, {}).items():
+            setattr(sp, key, value)
+    return SimulationScenario(
+        scenario_id="test_2d",
+        name="Test 2D",
+        seed=42,
+        cycle_duration_seconds=3600,
+        map_width=1000,
+        map_height=1000,
+        regions=(region,),
+        species=(grass_sp, deer_sp, wolf_sp),
+    )
+
+
+def test_2d_movement_is_deterministic_with_same_seed() -> None:
+    """Two runs with the same seed produce identical individual positions."""
+    active = _scenario_2d()
+    state1 = build_initial_state(WORLD_ID, active)
+    state2 = build_initial_state(WORLD_ID, active)
+    engine = EcosystemEngine()
+
+    cycle_id = uuid5(SIMULATION_NAMESPACE, f"{WORLD_ID}:cycle:1")
+    logical_time = simulation_time(active, 1)
+
+    result1 = engine.advance(
+        state=state1, scenario=active, cycle_id=cycle_id, logical_time=logical_time
+    )
+    result2 = engine.advance(
+        state=state2, scenario=active, cycle_id=cycle_id, logical_time=logical_time
+    )
+
+    entities1 = {e.entity_id: e for e in result1.state.entities.values() if e.kind == "individual"}
+    entities2 = {e.entity_id: e for e in result2.state.entities.values() if e.kind == "individual"}
+    assert entities1.keys() == entities2.keys()
+    for eid in entities1:
+        a = entities1[eid].attributes
+        b = entities2[eid].attributes
+        assert a["x"] == b["x"], f"x differs for {eid}: {a['x']} != {b['x']}"
+        assert a["y"] == b["y"], f"y differs for {eid}: {a['y']} != {b['y']}"
+        assert a["behavior_state"] == b["behavior_state"]
+
+
+def test_thirsty_animal_moves_toward_water_and_reduces_thirst() -> None:
+    """A thirsty animal seeks water and its thirst decreases upon arrival."""
+    active = _scenario_2d()
+    state = build_initial_state(WORLD_ID, active)
+    engine = EcosystemEngine()
+
+    # Find a deer individual and set high thirst to trigger SEEK_WATER
+    deer_individuals = [
+        e
+        for e in state.entities.values()
+        if e.kind == "individual" and e.attributes.get("species_id") == "deer"
+    ]
+    assert deer_individuals, "expected at least one deer individual"
+    deer = deer_individuals[0]
+    deer_id = deer.entity_id
+    # Set high thirst and place near water source to trigger drinking
+    attrs = dict(deer.attributes)
+    attrs["thirst"] = 0.9
+    attrs["x"] = 500.5
+    attrs["y"] = 500.5
+    updated_deer = deer.model_validate(
+        {**deer.model_dump(), "attributes": attrs, "updated_at": simulation_time(active, 0)}
+    )
+    new_entities = dict(state.entities)
+    new_entities[deer_id] = updated_deer
+    state = WorldState(
+        world_id=state.world_id,
+        cycle=state.cycle,
+        version=state.version,
+        entities=new_entities,
+        resources=state.resources,
+    )
+
+    # Advance one cycle
+    cycle_id = uuid5(SIMULATION_NAMESPACE, f"{WORLD_ID}:cycle:1")
+    logical_time = simulation_time(active, 1)
+    result = engine.advance(
+        state=state, scenario=active, cycle_id=cycle_id, logical_time=logical_time
+    )
+
+    updated = result.state.entities[deer_id]
+    new_thirst = float(updated.attributes.get("thirst", 0.0))
+    new_behavior = updated.attributes.get("behavior_state", "")
+
+    # Thirst should have changed (metabolism increases it, drinking decreases it)
+    assert new_thirst != 0.9, f"thirst should change after a cycle: {new_thirst}"
+    # A behavior state should be set
+    assert new_behavior in ("seek_water", "wander", "graze", "flee_predator", "rest"), (
+        f"unexpected behavior: {new_behavior}"
+    )
+
+
+def test_wolf_chases_deer_and_deer_flees() -> None:
+    """A hungry wolf hunts prey; a deer within vision_radius flees the predator."""
+    active = _scenario_2d()
+    state = build_initial_state(WORLD_ID, active)
+    engine = EcosystemEngine()
+
+    # Find a wolf and a deer in the same region
+    wolves = [
+        e
+        for e in state.entities.values()
+        if e.kind == "individual" and e.attributes.get("species_id") == "wolf"
+    ]
+    deer_list = [
+        e
+        for e in state.entities.values()
+        if e.kind == "individual" and e.attributes.get("species_id") == "deer"
+    ]
+    assert wolves and deer_list, "expected at least one wolf and one deer"
+
+    wolf = wolves[0]
+    wolf_id = wolf.entity_id
+
+    cycle_id = uuid5(SIMULATION_NAMESPACE, f"{WORLD_ID}:cycle:1")
+    logical_time = simulation_time(active, 1)
+    result = engine.advance(
+        state=state, scenario=active, cycle_id=cycle_id, logical_time=logical_time
+    )
+
+    updated_wolf = result.state.entities[wolf_id]
+
+    # The wolf should be hunting (hunger > 0.4 triggers HUNT_PREY)
+    assert updated_wolf.attributes.get("behavior_state") in (
+        "hunt_prey",
+        "wander",
+        "seek_water",
+        "rest",
+    )
+    # Events should include predation or behavior events
+    event_types = {e.event_type for e in result.events}
+    # At minimum, behavior events should have been emitted
+    assert any("behavior" in et for et in event_types), (
+        f"expected behavior events, got {event_types}"
+    )

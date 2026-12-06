@@ -35,16 +35,26 @@ class RegionConfig(SimulationModel):
 
     region_id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     name: str = Field(min_length=1, max_length=100)
-    x: int = Field(ge=0)
-    y: int = Field(ge=0)
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
+    # Coordenadas 2D en el plano [0, 1000] x [0, 1000]
+    x: int = Field(ge=0, le=1000, description="Coordenada X de la esquina inferior izquierda")
+    y: int = Field(ge=0, le=1000, description="Coordenada Y de la esquina inferior izquierda")
+    width: int = Field(gt=0, le=1000, description="Ancho de la región")
+    height: int = Field(gt=0, le=1000, description="Alto de la región")
     terrain: Terrain
     water_capacity: float = Field(ge=0)
     initial_water: float = Field(ge=0)
     water_replenishment: float = Field(ge=0, le=1)
     plant_capacity: float = Field(ge=0)
     initial_plant_biomass: float = Field(ge=0)
+    # Geometría de la región: bounds y fuentes de agua
+    bounds: dict[str, float] | None = Field(
+        default=None,
+        description="Geometría de la región: {x_min, y_min, x_max, y_max}",
+    )
+    water_sources: list[dict[str, float]] | None = Field(
+        default=None,
+        description="Lista de fuentes de agua: [{x, y, radius}, ...]",
+    )
 
     @model_validator(mode="after")
     def validate_balances(self) -> Self:
@@ -76,6 +86,10 @@ class SpeciesConfig(SimulationModel):
     max_individuals: int = Field(default=0, ge=0)
     initial_individuals: int = Field(default=0, ge=0)
     food_requirement: float = Field(default=0.0, ge=0)
+    behavior_profile: dict[str, Any] | None = Field(
+        default=None,
+        description="Perfil de comportamiento declarativo (reglas, velocidad, visión, dieta).",
+    )
 
 
 class SettlementConfig(SimulationModel):

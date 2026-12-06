@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Self, cast
+from typing import Any, Self, cast
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -31,6 +31,16 @@ from pantheon.world.models import (
     WorldEvent,
     WorldState,
 )
+
+
+def _sort_dict_keys(value: Any) -> Any:
+    """Recursively sort dict keys to guarantee deterministic JSON serialization
+    across SQLite round-trips."""
+    if isinstance(value, dict):
+        return {k: _sort_dict_keys(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_sort_dict_keys(item) for item in value]
+    return value
 
 
 class SQLiteWorldRepository:
@@ -538,7 +548,7 @@ class SQLiteWorldRepository:
                 entity.category.value,
                 entity.kind,
                 entity.name,
-                _json(entity.model_dump(mode="json")["attributes"]),
+                _json(_sort_dict_keys(entity.model_dump(mode="json")["attributes"])),
                 _datetime(entity.created_at),
                 _datetime(entity.updated_at),
             ),

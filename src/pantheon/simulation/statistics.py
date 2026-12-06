@@ -32,6 +32,21 @@ def compute_ecology_totals(entities: Mapping[UUID, Entity]) -> EcologyTotals:
     vegetation: dict[str, float] = {}
     wildlife: dict[str, int] = {}
     water: dict[str, float] = {}
+
+    # Primera pasada: contar individuos vivos por (species_id, region_id)
+    individuals_by_species_region: dict[tuple[str, str], int] = {}
+    for entity in entities.values():
+        if entity.kind != "individual":
+            continue
+        attributes = entity.attributes
+        region_id = text(attributes.get("region_id"))
+        species_id = text(attributes.get("species_id"))
+        if not region_id or not species_id:
+            continue
+        key = (species_id, region_id)
+        individuals_by_species_region[key] = individuals_by_species_region.get(key, 0) + 1
+
+    # Segunda pasada: acumular vegetación, agua y fauna
     for entity in entities.values():
         attributes = entity.attributes
         region_id = text(attributes.get("region_id"))
@@ -45,6 +60,12 @@ def compute_ecology_totals(entities: Mapping[UUID, Entity]) -> EcologyTotals:
                     attributes.get("biomass")
                 )
             else:
+                # Fauna animal: usar conteo de individuos si existen, si no usar count de población
+                species_id = text(attributes.get("species_id"))
+                key = (species_id, region_id)
+                if key in individuals_by_species_region:
+                    # Ya contado vía individuos; saltar para no duplicar
+                    continue
                 wildlife[region_id] = wildlife.get(region_id, 0) + integer(attributes.get("count"))
         elif entity.kind == "individual":
             wildlife[region_id] = wildlife.get(region_id, 0) + 1
@@ -124,7 +145,10 @@ def compute_statistics(
                 for individual in individuals
                 if text(individual.attributes.get("species_id")) == species.species_id
             )
-            population_total = aggregated + individuals_count
+            # Paso 5A: los individuos son la fuente primaria; population_total
+            # refleja el conteo de individuos (no aggregated + individuals_count
+            # para evitar doble conteo).
+            population_total = individuals_count
         species_statistics.append(
             SpeciesStatistics(
                 species_id=species.species_id,

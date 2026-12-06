@@ -312,3 +312,180 @@ class WorldHistory(DomainModel):
     executions: tuple[ExecutionRecord, ...]
     cycles: tuple[CycleRecord, ...] = Field(default_factory=tuple)
     events: tuple[WorldEvent, ...]
+
+
+# =============================================================================
+# Paso 5A: Topología 2D y reglas de comportamiento declarativas
+# =============================================================================
+
+
+class BehaviorMetric(StrEnum):
+    """Métrica interna evaluada por una regla de comportamiento."""
+
+    THIRST = "thirst"
+    HUNGER = "hunger"
+    ENERGY = "energy"
+    PREDATOR_DISTANCE = "predator_distance"
+    PREY_DISTANCE = "prey_distance"
+    ALWAYS = "always"
+
+
+class BehaviorOperator(StrEnum):
+    """Operador de comparación para la condición de una regla."""
+
+    GT = ">"
+    LT = "<"
+    GTE = ">="
+    LTE = "<="
+
+
+class BehaviorAction(StrEnum):
+    """Acción resultante de una regla de comportamiento."""
+
+    SEEK_WATER = "seek_water"
+    GRAZE = "graze"
+    HUNT_PREY = "hunt_prey"
+    FLEE_PREDATOR = "flee_predator"
+    REST = "rest"
+    WANDER = "wander"
+
+
+class BehaviorRule(DomainModel):
+    """Una regla declarativa de comportamiento para una especie.
+
+    Si se cumple la condición (métrica operador umbral), el individuo
+    ejecuta la acción asociada. Las reglas se evalúan por prioridad
+    descendente y la primera que coincida define el estado de comportamiento.
+    """
+
+    priority: int = Field(ge=0, description="Prioridad; menor número = mayor prioridad")
+    metric: BehaviorMetric = Field(description="Métrica interna a evaluar")
+    operator: BehaviorOperator = Field(description="Operador de comparación")
+    threshold: float = Field(description="Umbral de activación")
+    action: BehaviorAction = Field(description="Acción a ejecutar si se cumple la condición")
+    target_biome: str | None = Field(
+        default=None,
+        description="Bioma objetivo opcional (ej. 'forest' para huir, región con más recursos)",
+    )
+
+
+class SpeciesBehaviorProfile(DomainModel):
+    """Perfil de comportamiento declarativo y determinista para una especie."""
+
+    speed: float = Field(ge=0, description="Unidades de movimiento por ciclo")
+    vision_radius: float = Field(ge=0, description="Radio de detección en unidades del plano 2D")
+    diet: str = Field(description="Tipo de dieta: 'herbivore', 'carnivore' o 'none'")
+    pack_hunting: bool = Field(
+        default=False, description="Si cazan en manada con bonifico de éxito"
+    )
+    energy_cost_move: float = Field(ge=0, description="Costo energético por unidad de movimiento")
+    rules: tuple[BehaviorRule, ...] = Field(
+        description="Lista ordenada de reglas de comportamiento"
+    )
+
+
+# =============================================================================
+# Perfiles de comportamiento por defecto (deterministas, por semilla)
+# =============================================================================
+
+DEFAULT_DEER_BEHAVIOR = SpeciesBehaviorProfile(
+    speed=12.0,
+    vision_radius=90.0,
+    diet="herbivore",
+    pack_hunting=False,
+    energy_cost_move=0.5,
+    rules=(
+        BehaviorRule(
+            priority=1,
+            metric=BehaviorMetric.PREDATOR_DISTANCE,
+            operator=BehaviorOperator.LT,
+            threshold=90.0,
+            action=BehaviorAction.FLEE_PREDATOR,
+            target_biome="forest",
+        ),
+        BehaviorRule(
+            priority=2,
+            metric=BehaviorMetric.THIRST,
+            operator=BehaviorOperator.GT,
+            threshold=0.6,
+            action=BehaviorAction.SEEK_WATER,
+            target_biome=None,
+        ),
+        BehaviorRule(
+            priority=3,
+            metric=BehaviorMetric.HUNGER,
+            operator=BehaviorOperator.GT,
+            threshold=0.35,
+            action=BehaviorAction.GRAZE,
+            target_biome=None,
+        ),
+        BehaviorRule(
+            priority=4,
+            metric=BehaviorMetric.ALWAYS,
+            operator=BehaviorOperator.GTE,
+            threshold=0.0,
+            action=BehaviorAction.WANDER,
+            target_biome=None,
+        ),
+    ),
+)
+
+DEFAULT_WOLF_BEHAVIOR = SpeciesBehaviorProfile(
+    speed=15.0,
+    vision_radius=110.0,
+    diet="carnivore",
+    pack_hunting=True,
+    energy_cost_move=0.7,
+    rules=(
+        BehaviorRule(
+            priority=1,
+            metric=BehaviorMetric.THIRST,
+            operator=BehaviorOperator.GT,
+            threshold=0.65,
+            action=BehaviorAction.SEEK_WATER,
+            target_biome=None,
+        ),
+        BehaviorRule(
+            priority=2,
+            metric=BehaviorMetric.HUNGER,
+            operator=BehaviorOperator.GT,
+            threshold=0.4,
+            action=BehaviorAction.HUNT_PREY,
+            target_biome=None,
+        ),
+        BehaviorRule(
+            priority=3,
+            metric=BehaviorMetric.ENERGY,
+            operator=BehaviorOperator.LT,
+            threshold=0.25,
+            action=BehaviorAction.REST,
+            target_biome=None,
+        ),
+        BehaviorRule(
+            priority=4,
+            metric=BehaviorMetric.ALWAYS,
+            operator=BehaviorOperator.GTE,
+            threshold=0.0,
+            action=BehaviorAction.WANDER,
+            target_biome=None,
+        ),
+    ),
+)
+
+DEFAULT_GRASS_BEHAVIOR = SpeciesBehaviorProfile(
+    speed=0.0,
+    vision_radius=0.0,
+    diet="none",
+    pack_hunting=False,
+    energy_cost_move=0.0,
+    rules=(
+        BehaviorRule(
+            priority=1,
+            metric=BehaviorMetric.ALWAYS,
+            operator=BehaviorOperator.GTE,
+            threshold=0.0,
+            action=BehaviorAction.REST,
+            target_biome=None,
+        ),
+    ),
+)

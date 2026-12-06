@@ -3,9 +3,10 @@
 import hashlib
 import math
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 from uuid import UUID, uuid5
 
 from pydantic import JsonValue
@@ -29,7 +30,15 @@ from pantheon.simulation.values import integer as _integer
 from pantheon.simulation.values import number as _number
 from pantheon.simulation.values import text as _text
 from pantheon.world.actions import EntityCategory
-from pantheon.world.models import Entity, WorldEvent, WorldState
+from pantheon.world.models import (
+    BehaviorAction,
+    BehaviorMetric,
+    BehaviorOperator,
+    Entity,
+    SpeciesBehaviorProfile,
+    WorldEvent,
+    WorldState,
+)
 
 _MAX_ENERGY = 100.0
 
@@ -141,6 +150,156 @@ def _consume_prey(
         if actual > 0:
             deaths[population.entity.entity_id] = actual
     return deaths
+
+
+def _distance(x1: float, y1: float, x2: float, y2: float) -> float:
+    """Distancia euclidiana entre dos puntos en el plano 2D."""
+    return math.hypot(x2 - x1, y2 - y1)
+
+
+def _clamp01(value: float) -> float:
+    """Clampa un valor al rango [0, 1]."""
+    return max(0.0, min(1.0, value))
+
+
+# =============================================================================
+# Paso 5A: Intérprete declarativo de comportamiento
+# =============================================================================
+
+
+def _eval_condition(
+    metric: BehaviorMetric,
+    operator: BehaviorOperator,
+    threshold: float,
+    individual: _IndividualState,
+    predators: list[_IndividualState],
+    prey: list[_IndividualState],
+    water_sources: list[dict[str, float]],
+    individual_x: float,
+    individual_y: float,
+) -> bool:
+    """Evalúa si se cumple la condición de una BehaviorRule."""
+    # Obtener el valor de la métrica para este individuo
+    if metric is BehaviorMetric.THIRST:
+        value = _number(individual.entity.attributes.get("thirst", individual.health / _MAX_ENERGY))
+    elif metric is BehaviorMetric.HUNGER:
+        value = _number(individual.entity.attributes.get("hunger", 0.0))
+    elif metric is BehaviorMetric.ENERGY:
+        value = individual.energy / _MAX_ENERGY
+    elif metric is BehaviorMetric.PREDATOR_DISTANCE:
+        if not predators:
+            return False  # No hay depredadores, distancia infinita
+        min_dist = min(
+            _distance(
+                individual_x,
+                individual_y,
+                _number(p.entity.attributes.get("x"), 0),
+                _number(p.entity.attributes.get("y"), 0),
+            )
+            for p in predators
+        )
+        value = min_dist
+    elif metric is BehaviorMetric.PREY_DISTANCE:
+        if not prey:
+            return False  # No hay presa, distancia infinita
+        min_dist = min(
+            _distance(
+                individual_x,
+                individual_y,
+                _number(p.entity.attributes.get("x"), 0),
+                _number(p.entity.attributes.get("y"), 0),
+            )
+            for p in prey
+        )
+        value = min_dist
+    if metric is BehaviorMetric.ALWAYS:
+        return True
+    if operator is BehaviorOperator.GT:
+        return value > threshold
+    if operator is BehaviorOperator.LT:
+        return value < threshold
+    if operator is BehaviorOperator.GTE:
+        return value >= threshold
+    if operator is BehaviorOperator.LTE:
+        return value <= threshold
+    return False  # type: ignore[unreachable]  # all operators covered above
+
+
+def _select_behavior(
+    individual: _IndividualState,
+    species_profile: SpeciesBehaviorProfile | None,
+    predators: list[_IndividualState],
+    prey: list[_IndividualState],
+    water_sources: list[dict[str, float]],
+    individual_x: float,
+    individual_y: float,
+) -> BehaviorAction | None:
+    """Selecciona el comportamiento evaluando reglas en orden de prioridad."""
+    if species_profile is None:
+        return None
+    # Ordenar reglas por prioridad ascendente (menor número = mayor prioridad)
+    sorted_rules = sorted(species_profile.rules, key=lambda r: r.priority)
+    for rule in sorted_rules:
+        if _eval_condition(
+            rule.metric,
+            rule.operator,
+            rule.threshold,
+            individual,
+            predators,
+            prey,
+            water_sources,
+            individual_x,
+            individual_y,
+        ):
+            return rule.action
+    return None
+
+
+def _move_toward(
+    x: float, y: float, target_x: float, target_y: float, speed: float
+) -> tuple[float, float]:
+    """Mueve un punto hacia otro a lo sumo `speed` unidades."""
+    dist = _distance(x, y, target_x, target_y)
+    if dist <= 0:
+        return x, y
+    ratio = min(1.0, speed / dist)
+    return x + (target_x - x) * ratio, y + (target_y - y) * ratio
+
+
+def _move_away(
+    x: float, y: float, from_x: float, from_y: float, speed: float
+) -> tuple[float, float]:
+    """Se aleja de un punto a lo sumo `speed` unidades."""
+    dist = _distance(x, y, from_x, from_y)
+    if dist <= 0:
+        return x, y
+    ratio = min(1.0, speed / dist)
+    return x - (from_x - x) * ratio, y - (from_y - y) * ratio
+
+
+def _clamp_to_map(x: float, y: float, map_width: int, map_height: int) -> tuple[float, float]:
+    """Clampa coordenadas dentro de los límites del mapa [0, 1000]."""
+    return _clamp01(x / map_width) * map_width, _clamp01(y / map_height) * map_height
+
+
+def _clean_attributes(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """Redondea todos los valores float de los atributos a 6 decimales y ordena
+    las claves recursivamente para garantizar que la serialización JSON sea
+    determinista ante round-trips SQLite/JSON."""
+    cleaned: dict[str, Any] = {}
+    for key in sorted(attributes):
+        value = attributes[key]
+        if isinstance(value, float):
+            cleaned[key] = float(f"{value:.6f}")
+        elif isinstance(value, Mapping):
+            cleaned[key] = _clean_attributes(dict(value))
+        elif isinstance(value, (list, tuple)):
+            cleaned[key] = [
+                _clean_attributes(item) if isinstance(item, Mapping) else item for item in value
+            ]
+        else:
+            cleaned[key] = value
+    return cleaned
 
 
 class EcosystemEngine:
@@ -306,8 +465,276 @@ class EcosystemEngine:
                 region.plant_capacity,
             )
 
-        # 2. Aggregate feeding: herbivores consume plants, predators consume herbivores.
         predation_events: dict[tuple[UUID, str], int] = {}
+
+        # =====================================================================
+        # Paso 5A: Procesamiento de comportamiento individual (declarativo + 2D)
+        # =====================================================================
+        behavior_profiles: dict[str, SpeciesBehaviorProfile | None] = {}
+        for species in scenario.species:
+            if species.behavior_profile is not None:
+                behavior_profiles[species.species_id] = SpeciesBehaviorProfile.model_validate(
+                    species.behavior_profile
+                )
+            else:
+                behavior_profiles[species.species_id] = None
+
+        # RNG determinista por ciclo para movimientos aleatorios (wander)
+        cycle_rng = _rng(scenario, next_cycle, "behavior")
+
+        # Agrupar individuos por región para evaluar depredadores/presas cercanas
+        individuals_by_region: dict[str, list[_IndividualState]] = {}
+        for individual in individuals:
+            individuals_by_region.setdefault(individual.region_id, []).append(individual)
+
+        # Recopilar fuentes de agua por región
+        water_sources_by_region: dict[str, list[dict[str, float]]] = {}
+        for region in region_states.values():
+            attrs = region.entity.attributes
+            sources = attrs.get("water_sources")
+            if isinstance(sources, list):
+                water_sources_by_region[region.region_id] = cast(list[dict[str, float]], sources)
+            else:
+                water_sources_by_region[region.region_id] = []
+
+        # Procesar cada individuo: necesidades, reglas de comportamiento, movimiento
+        for individual in individuals:
+            if individual.removed:
+                continue
+            attributes = dict(individual.entity.attributes)
+            x = _number(
+                attributes.get("x"),
+                region_states[individual.region_id].x
+                + region_states[individual.region_id].width / 2,
+            )
+            y = _number(
+                attributes.get("y"),
+                region_states[individual.region_id].y
+                + region_states[individual.region_id].height / 2,
+            )
+            hunger = _number(attributes.get("hunger", 0.0))
+            thirst = _number(attributes.get("thirst", 0.0))
+            energy = individual.energy
+            age = individual.age
+
+            # --- 1. Actualizar necesidades fisiológicas ---
+            species = individual.species
+            profile = behavior_profiles.get(species.species_id)
+
+            # El hambre y la sed aumentan con el metabolismo
+            hunger = _clamp01(hunger + 0.02)
+            thirst = _clamp01(thirst + 0.03)
+            # La energía se gasta por movimiento y metabolismo base
+            energy_cost = profile.energy_cost_move if profile else 0.5
+            energy = _clamp01(energy - energy_cost * 0.1 - species.energy_cost / _MAX_ENERGY)
+            age = int(age) + 1
+
+            # --- 2. Evaluar reglas de comportamiento ---
+            region_individuals = individuals_by_region.get(individual.region_id, [])
+            predators = [
+                ind
+                for ind in region_individuals
+                if ind.species.kind is SpeciesKind.PREDATOR
+                and not ind.removed
+                and ind.entity.entity_id != individual.entity.entity_id
+            ]
+            prey = [
+                ind
+                for ind in region_individuals
+                if ind.species.kind is SpeciesKind.HERBIVORE
+                and not ind.removed
+                and ind.entity.entity_id != individual.entity.entity_id
+            ]
+            water_sources = water_sources_by_region.get(individual.region_id, [])
+
+            action = _select_behavior(individual, profile, predators, prey, water_sources, x, y)
+
+            # --- 3. Ejecutar la acción seleccionada ---
+            new_x, new_y = x, y
+            hunger_delta = 0.0
+            thirst_delta = 0.0
+            energy_delta = 0.0
+            event_data: dict[str, JsonValue] = {}
+            target_entity_id: UUID | None = None
+
+            if action is BehaviorAction.SEEK_WATER:
+                # Buscar la fuente de agua más cercana
+                if water_sources:
+                    nearest = min(
+                        water_sources,
+                        key=lambda ws: _distance(x, y, ws["x"], ws["y"]),
+                    )
+                    dist_to_water = _distance(x, y, nearest["x"], nearest["y"])
+                    target_entity_id = None  # water source is not an entity
+                    if dist_to_water <= 5.0:
+                        # Llegó al agua: reducir thirst
+                        thirst_delta = -0.4
+                        event_data = {
+                            "species_id": species.species_id,
+                            "region_id": individual.region_id,
+                            "water_source": {
+                                "x": nearest["x"],
+                                "y": nearest["y"],
+                                "radius": nearest.get("radius", 0),
+                            },
+                        }
+                    else:
+                        # Mover hacia el agua
+                        speed = profile.speed if profile else 10.0
+                        new_x, new_y = _move_toward(x, y, nearest["x"], nearest["y"], speed)
+                        event_data = {
+                            "species_id": species.species_id,
+                            "region_id": individual.region_id,
+                            "target": {"x": nearest["x"], "y": nearest["y"]},
+                        }
+
+            elif action is BehaviorAction.GRAZE:
+                # Consumir vegetación local y reducir hambre
+                hunger_delta = -0.15
+                energy_delta = 0.05
+                event_data = {
+                    "species_id": species.species_id,
+                    "region_id": individual.region_id,
+                }
+
+            elif action is BehaviorAction.HUNT_PREY:
+                if prey:
+                    nearest_prey = min(
+                        prey,
+                        key=lambda p: _distance(
+                            x,
+                            y,
+                            _number(p.entity.attributes.get("x"), 0),
+                            _number(p.entity.attributes.get("y"), 0),
+                        ),
+                    )
+                    prey_x = _number(nearest_prey.entity.attributes.get("x"), 0)
+                    prey_y = _number(nearest_prey.entity.attributes.get("y"), 0)
+                    dist_to_prey = _distance(x, y, prey_x, prey_y)
+                    target_entity_id = nearest_prey.entity.entity_id
+                    if dist_to_prey <= 5.0:
+                        # Alcanzó la presa: reducir hambre, emitir depredación
+                        hunger_delta = -0.3
+                        energy_delta = 0.1
+                        # Bonificación de caza en manada
+                        pack_bonus = 1.0
+                        if profile and profile.pack_hunting:
+                            pack_mates = [
+                                ind
+                                for ind in region_individuals
+                                if ind.species.species_id == species.species_id
+                                and not ind.removed
+                                and ind.entity.entity_id != individual.entity.entity_id
+                            ]
+                            if len(pack_mates) >= 1:
+                                pack_bonus = 1.3
+                        predation_events_key = (nearest_prey.entity.entity_id, species.species_id)
+                        predation_events[predation_events_key] = int(
+                            (predation_events.get(predation_events_key, 0) + 1) * pack_bonus
+                        )
+                        event_data = {
+                            "species_id": species.species_id,
+                            "region_id": individual.region_id,
+                            "prey_species_id": nearest_prey.species.species_id,
+                            "prey_entity_id": str(nearest_prey.entity.entity_id),
+                        }
+                    else:
+                        # Mover hacia la presa
+                        speed = profile.speed if profile else 10.0
+                        new_x, new_y = _move_toward(x, y, prey_x, prey_y, speed)
+                        event_data = {
+                            "species_id": species.species_id,
+                            "region_id": individual.region_id,
+                            "target": {"x": prey_x, "y": prey_y},
+                        }
+
+            elif action is BehaviorAction.FLEE_PREDATOR:
+                if predators:
+                    nearest_predator = min(
+                        predators,
+                        key=lambda p: _distance(
+                            x,
+                            y,
+                            _number(p.entity.attributes.get("x"), 0),
+                            _number(p.entity.attributes.get("y"), 0),
+                        ),
+                    )
+                    pred_x = _number(nearest_predator.entity.attributes.get("x"), 0)
+                    pred_y = _number(nearest_predator.entity.attributes.get("y"), 0)
+                    # Alejarse del depredador
+                    speed = profile.speed if profile else 10.0
+                    new_x, new_y = _move_away(x, y, pred_x, pred_y, speed)
+                    # Sesgo hacia bioma forestal si el perfil lo indica
+                    target_biome = None
+                    for rule in profile.rules if profile else []:
+                        if rule.action is BehaviorAction.FLEE_PREDATOR and rule.target_biome:
+                            target_biome = rule.target_biome
+                            break
+                    if target_biome == "forest":
+                        # Mover ligeramente hacia el centro del bosque (north_forest en este escenario)
+                        new_x = _move_toward(new_x, new_y, 250.0, 250.0, speed * 0.3)[0]
+                        new_y = _move_toward(new_x, new_y, 250.0, 250.0, speed * 0.3)[1]
+                    event_data = {
+                        "species_id": species.species_id,
+                        "region_id": individual.region_id,
+                        "predator_species_id": nearest_predator.species.species_id,
+                    }
+
+            elif action is BehaviorAction.REST:
+                energy_delta = 0.15
+                event_data = {
+                    "species_id": species.species_id,
+                    "region_id": individual.region_id,
+                }
+
+            elif action is BehaviorAction.WANDER:
+                # Movimiento aleatorio determinista
+                speed = profile.speed if profile else 10.0
+                angle = cycle_rng.uniform(0, 2 * math.pi)
+                new_x = x + math.cos(angle) * speed * 0.5
+                new_y = y + math.sin(angle) * speed * 0.5
+                event_data = {
+                    "species_id": species.species_id,
+                    "region_id": individual.region_id,
+                }
+
+            # --- 4. Aplicar cambios y limpiar al mapa ---
+            new_x, new_y = _clamp_to_map(new_x, new_y, scenario.map_width, scenario.map_height)
+            hunger = _clamp01(hunger + hunger_delta)
+            thirst = _clamp01(thirst + thirst_delta)
+            energy = _clamp01(energy + energy_delta)
+
+            attributes["x"] = round(new_x, 2)
+            attributes["y"] = round(new_y, 2)
+            attributes["hunger"] = round(hunger, 4)
+            attributes["thirst"] = round(thirst, 4)
+            attributes["energy"] = round(energy, 6)
+            attributes["age"] = round(age, 6)
+            attributes["behavior_state"] = action.value if action else "resting"
+            if target_entity_id is not None:
+                attributes["target_entity_id"] = str(target_entity_id)
+            else:
+                attributes.pop("target_entity_id", None)
+
+            individual.entity = Entity.model_validate(
+                {
+                    **individual.entity.model_dump(),
+                    "attributes": attributes,
+                    "updated_at": logical_time,
+                }
+            )
+            individual.energy = energy
+            individual.age = age
+            individual.health = energy
+
+            if event_data:
+                emit(
+                    "individual.behavior",
+                    entity_ids=(individual.entity.entity_id,),
+                    data=event_data,
+                )
+
+        # 2. Aggregate feeding: herbivores consume plants, predators consume herbivores.
         for region_id in sorted(region_states):
             plants = [
                 population
@@ -316,7 +743,7 @@ class EcosystemEngine:
                 and population.species.kind is SpeciesKind.PLANT
                 and not population.removed
             ]
-            herbivores = [
+            herbivores: list[_PopulationState] = [
                 population
                 for population in populations
                 if population.region_id == region_id
@@ -324,14 +751,17 @@ class EcosystemEngine:
                 and population.count > 0
                 and not population.removed
             ]
-            predators = [
-                population
-                for population in populations
-                if population.region_id == region_id
-                and population.species.kind is SpeciesKind.PREDATOR
-                and population.count > 0
-                and not population.removed
-            ]
+            agg_predators = cast(
+                list[_PopulationState],
+                [
+                    population
+                    for population in populations
+                    if population.region_id == region_id
+                    and population.species.kind is SpeciesKind.PREDATOR
+                    and population.count > 0
+                    and not population.removed
+                ],
+            )
             for herbivore in herbivores:
                 demand = herbivore.count * herbivore.species.consumption_rate
                 consumed = _consume_plants(plants, demand)
@@ -343,11 +773,11 @@ class EcosystemEngine:
                     0.0,
                     _MAX_ENERGY,
                 )
-            for predator in predators:
-                prey = [population for population in herbivores if population.count > 0]
+            for predator in agg_predators:
+                agg_prey = [population for population in herbivores if population.count > 0]
                 demand = predator.count * predator.species.consumption_rate
                 prey_deaths = _consume_prey(
-                    prey,
+                    agg_prey,
                     demand,
                     _rng(scenario, next_cycle, f"predation:{predator.entity.entity_id}"),
                 )
@@ -384,17 +814,20 @@ class EcosystemEngine:
                 satisfaction = consumed / demand if demand > 0 else 0.0
                 individual.energy += satisfaction * species.energy_gain
             elif species.kind is SpeciesKind.PREDATOR:
-                prey = [
-                    population
-                    for population in populations
-                    if population.region_id == region_id
-                    and population.species.kind is SpeciesKind.HERBIVORE
-                    and population.count > 0
-                    and not population.removed
-                ]
+                agg_prey = cast(
+                    list[_PopulationState],
+                    [
+                        population
+                        for population in populations
+                        if population.region_id == region_id
+                        and population.species.kind is SpeciesKind.HERBIVORE
+                        and population.count > 0
+                        and not population.removed
+                    ],
+                )
                 demand = species.consumption_rate
                 individual_prey_deaths = _consume_prey(
-                    prey,
+                    agg_prey,
                     demand,
                     _rng(
                         scenario, next_cycle, f"individual-predation:{individual.entity.entity_id}"
@@ -705,7 +1138,8 @@ class EcosystemEngine:
         ordered_entities: dict[UUID, Entity] = {}
         for entity_id in sorted(entities, key=str):
             entity = entities[entity_id]
-            attributes = {key: entity.attributes[key] for key in sorted(entity.attributes)}
+            cleaned_attrs = _clean_attributes(entity.attributes)
+            attributes = {key: cleaned_attrs[key] for key in sorted(cleaned_attrs)}
             ordered_entities[entity_id] = Entity.model_validate(
                 {**entity.model_dump(), "attributes": attributes}
             )

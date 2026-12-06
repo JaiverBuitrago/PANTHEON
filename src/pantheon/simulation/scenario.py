@@ -1,6 +1,8 @@
 """Default experimental ecosystem and deterministic initial-state construction."""
 
+import random
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import NAMESPACE_OID, NAMESPACE_URL, UUID, uuid5
 
 from pantheon.simulation.models import (
@@ -13,7 +15,13 @@ from pantheon.simulation.models import (
 )
 from pantheon.simulation.statistics import compute_ecology_totals, ecology_resources
 from pantheon.world.actions import EntityCategory
-from pantheon.world.models import Entity, WorldState
+from pantheon.world.models import (
+    DEFAULT_DEER_BEHAVIOR,
+    DEFAULT_GRASS_BEHAVIOR,
+    DEFAULT_WOLF_BEHAVIOR,
+    Entity,
+    WorldState,
+)
 
 SIMULATION_NAMESPACE = uuid5(NAMESPACE_URL, "https://pantheon.local/simulation")
 SIMULATION_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
@@ -57,64 +65,81 @@ def default_scenario(seed: int = 2026) -> SimulationScenario:
         name="Green Valley",
         seed=seed,
         cycle_duration_seconds=3600,
-        map_width=32,
-        map_height=18,
+        map_width=1000,
+        map_height=1000,
         regions=(
             RegionConfig(
                 region_id="north_forest",
                 name="North Forest",
                 x=0,
                 y=0,
-                width=16,
-                height=9,
+                width=500,
+                height=500,
                 terrain=Terrain.FOREST,
                 water_capacity=100,
                 initial_water=82,
                 water_replenishment=0.08,
                 plant_capacity=1200,
                 initial_plant_biomass=920,
+                bounds={"x_min": 0.0, "y_min": 0.0, "x_max": 500.0, "y_max": 500.0},
+                water_sources=[
+                    {"x": 250.0, "y": 100.0, "radius": 40.0},
+                    {"x": 100.0, "y": 400.0, "radius": 30.0},
+                ],
             ),
             RegionConfig(
                 region_id="south_grassland",
                 name="South Grassland",
-                x=16,
+                x=500,
                 y=0,
-                width=16,
-                height=9,
+                width=500,
+                height=500,
                 terrain=Terrain.GRASSLAND,
                 water_capacity=80,
                 initial_water=54,
                 water_replenishment=0.06,
                 plant_capacity=900,
                 initial_plant_biomass=610,
+                bounds={"x_min": 500.0, "y_min": 0.0, "x_max": 1000.0, "y_max": 500.0},
+                water_sources=[
+                    {"x": 750.0, "y": 150.0, "radius": 35.0},
+                ],
             ),
             RegionConfig(
                 region_id="lake",
                 name="Mirror Lake",
                 x=0,
-                y=9,
-                width=10,
-                height=9,
+                y=500,
+                width=500,
+                height=500,
                 terrain=Terrain.WATER,
                 water_capacity=100,
                 initial_water=100,
                 water_replenishment=0.2,
                 plant_capacity=0,
                 initial_plant_biomass=0,
+                bounds={"x_min": 0.0, "y_min": 500.0, "x_max": 500.0, "y_max": 1000.0},
+                water_sources=[
+                    {"x": 250.0, "y": 750.0, "radius": 200.0},
+                ],
             ),
             RegionConfig(
                 region_id="east_plains",
                 name="East Plains",
-                x=10,
-                y=9,
-                width=22,
-                height=9,
+                x=500,
+                y=500,
+                width=500,
+                height=500,
                 terrain=Terrain.OPEN,
                 water_capacity=70,
                 initial_water=38,
                 water_replenishment=0.05,
                 plant_capacity=720,
                 initial_plant_biomass=410,
+                bounds={"x_min": 500.0, "y_min": 500.0, "x_max": 1000.0, "y_max": 1000.0},
+                water_sources=[
+                    {"x": 900.0, "y": 600.0, "radius": 45.0},
+                ],
             ),
         ),
         species=(
@@ -126,6 +151,7 @@ def default_scenario(seed: int = 2026) -> SimulationScenario:
                 reproduction_rate=0.22,
                 mortality_rate=0.015,
                 max_age=1000,
+                behavior_profile=DEFAULT_GRASS_BEHAVIOR.model_dump(mode="json"),
             ),
             SpeciesConfig(
                 species_id="deer",
@@ -144,6 +170,7 @@ def default_scenario(seed: int = 2026) -> SimulationScenario:
                 max_age=24,
                 individualize_below=10,
                 max_individuals=18,
+                behavior_profile=DEFAULT_DEER_BEHAVIOR.model_dump(mode="json"),
             ),
             SpeciesConfig(
                 species_id="wolf",
@@ -162,6 +189,7 @@ def default_scenario(seed: int = 2026) -> SimulationScenario:
                 max_age=18,
                 individualize_below=3,
                 max_individuals=8,
+                behavior_profile=DEFAULT_WOLF_BEHAVIOR.model_dump(mode="json"),
             ),
         ),
         settlement=SettlementConfig(
@@ -180,26 +208,31 @@ def _land_regions(scenario: SimulationScenario) -> tuple[RegionConfig, ...]:
 
 
 def _region_entity(world_id: UUID, region: RegionConfig, timestamp: datetime) -> Entity:
+    attributes = {
+        "region_id": region.region_id,
+        "x": float(region.x),
+        "y": float(region.y),
+        "width": float(region.width),
+        "height": float(region.height),
+        "terrain": region.terrain.value,
+        "water": float(region.initial_water),
+        "water_capacity": float(region.water_capacity),
+        "water_replenishment": float(region.water_replenishment),
+        "plant_capacity": float(region.plant_capacity),
+        "vegetation": float(region.initial_plant_biomass),
+        "wildlife": 0,
+    }
+    if region.bounds is not None:
+        attributes["bounds"] = region.bounds
+    if region.water_sources is not None:
+        attributes["water_sources"] = region.water_sources
     return Entity(
         entity_id=region_entity_id(world_id, region.region_id),
         world_id=world_id,
         category=EntityCategory.ENVIRONMENT,
         kind="region",
         name=region.name,
-        attributes={
-            "region_id": region.region_id,
-            "x": region.x,
-            "y": region.y,
-            "width": region.width,
-            "height": region.height,
-            "terrain": region.terrain.value,
-            "water": float(region.initial_water),
-            "water_capacity": float(region.water_capacity),
-            "water_replenishment": float(region.water_replenishment),
-            "plant_capacity": float(region.plant_capacity),
-            "vegetation": float(region.initial_plant_biomass),
-            "wildlife": 0,
-        },
+        attributes=attributes,
         created_at=timestamp,
         updated_at=timestamp,
     )
@@ -269,21 +302,60 @@ def _animal_population_entities(
 
 
 def _individual_entities(
-    world_id: UUID, scenario: SimulationScenario, species: SpeciesConfig, timestamp: datetime
+    world_id: UUID,
+    scenario: SimulationScenario,
+    species: SpeciesConfig,
+    timestamp: datetime,
+    rng: random.Random,
 ) -> tuple[Entity, ...]:
+    """Crea entidades individuales para cada animal de la especie.
+
+    Solo crea individuos cuando la especie tiene un behavior_profile
+    (Paso 5A) o cuando initial_individuals > 0 (compatibilidad legacy).
+    """
     regions = _land_regions(scenario)
-    if not regions or species.initial_individuals <= 0:
+    has_behavior = species.behavior_profile is not None
+    count_source = species.initial_population if has_behavior else species.initial_individuals
+    if not regions or count_source <= 0:
         return ()
-    base, remainder = divmod(species.initial_individuals, len(regions))
+    from pantheon.world.models import SpeciesBehaviorProfile
+
+    behavior_profile = None
+    if species.behavior_profile is not None:
+        behavior_profile = SpeciesBehaviorProfile.model_validate(species.behavior_profile)
     entities: list[Entity] = []
     index = 0
-    for region_index, region in enumerate(regions):
-        count = base + (1 if region_index < remainder else 0)
+    for region in regions:
+        region_attrs = _get_region_attributes(region)
+        region_bounds = region_attrs.get("bounds")
+        # Distribuir la población entre regiones
+        count = max(1, count_source // len(regions))
+        if count_source % len(regions) > regions.index(region):
+            count += 1
         population_id = population_entity_id(world_id, species.species_id, region.region_id)
         for _ in range(count):
             entity_id = individual_entity_id(
                 world_id, species.species_id, region.region_id, 0, index
             )
+            # Posición determinista dentro de los bounds de la región
+            if region_bounds:
+                x = rng.uniform(region_bounds["x_min"], region_bounds["x_max"])
+                y = rng.uniform(region_bounds["y_min"], region_bounds["y_max"])
+            else:
+                x = float(region.x + region.width / 2)
+                y = float(region.y + region.height / 2)
+            # Necesidades fisiológicas iniciales
+            initial_hunger = rng.uniform(0.1, 0.4)
+            initial_thirst = rng.uniform(0.1, 0.4)
+            initial_energy = float(species.initial_energy)
+            # Estado de comportamiento inicial desde el perfil
+            initial_behavior = "resting"
+            if behavior_profile is not None:
+                # La primera regla con métrica ALWAYS define el comportamiento por defecto
+                for rule in behavior_profile.rules:
+                    if rule.metric.value == "always":
+                        initial_behavior = rule.action.value
+                        break
             entities.append(
                 Entity(
                     entity_id=entity_id,
@@ -297,11 +369,14 @@ def _individual_entities(
                         "region_id": region.region_id,
                         "population_id": str(population_id),
                         "age": 0,
-                        "health": float(species.initial_energy),
-                        "energy": float(species.initial_energy),
-                        "x": float(region.x + region.width / 2),
-                        "y": float(region.y + region.height / 2),
-                        "behavior": "resting",
+                        "health": initial_energy,
+                        "energy": initial_energy,
+                        "hunger": round(initial_hunger, 4),
+                        "thirst": round(initial_thirst, 4),
+                        "behavior_state": initial_behavior,
+                        "target_entity_id": None,
+                        "x": round(x, 2),
+                        "y": round(y, 2),
                     },
                     created_at=timestamp,
                     updated_at=timestamp,
@@ -309,6 +384,21 @@ def _individual_entities(
             )
             index += 1
     return tuple(entities)
+
+
+def _get_region_attributes(region: RegionConfig) -> dict[str, Any]:
+    """Devuelve los atributos geométricos de una región como diccionario."""
+    attrs: dict[str, Any] = {
+        "x": float(region.x),
+        "y": float(region.y),
+        "width": float(region.width),
+        "height": float(region.height),
+    }
+    if region.bounds is not None:
+        attrs["bounds"] = region.bounds
+    if region.water_sources is not None:
+        attrs["water_sources"] = region.water_sources
+    return attrs
 
 
 def _settlement_entity(
@@ -340,6 +430,8 @@ def build_initial_state(world_id: UUID, scenario: SimulationScenario) -> WorldSt
     """Build the deterministic version-zero state for a scenario."""
     timestamp = simulation_time(scenario, 0)
     entities: dict[UUID, Entity] = {}
+    # RNG determinista derivada de la seed del mundo para posicionamiento 2D
+    rng = random.Random(scenario.seed)
     for region in scenario.regions:
         entity = _region_entity(world_id, region, timestamp)
         entities[entity.entity_id] = entity
@@ -351,7 +443,7 @@ def build_initial_state(world_id: UUID, scenario: SimulationScenario) -> WorldSt
             continue
         for entity in _animal_population_entities(world_id, scenario, species, timestamp):
             entities[entity.entity_id] = entity
-        for entity in _individual_entities(world_id, scenario, species, timestamp):
+        for entity in _individual_entities(world_id, scenario, species, timestamp, rng):
             entities[entity.entity_id] = entity
     settlement = _settlement_entity(world_id, scenario, timestamp)
     if settlement is not None:
