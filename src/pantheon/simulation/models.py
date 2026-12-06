@@ -1,7 +1,7 @@
 """Typed, deterministic configuration for the Phase 2 ecosystem laboratory."""
 
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -75,6 +75,7 @@ class SpeciesConfig(SimulationModel):
     individualize_below: int = Field(default=0, ge=0)
     max_individuals: int = Field(default=0, ge=0)
     initial_individuals: int = Field(default=0, ge=0)
+    food_requirement: float = Field(default=0.0, ge=0)
 
 
 class SettlementConfig(SimulationModel):
@@ -141,12 +142,13 @@ class SpeciesStatistics(SimulationModel):
 
 
 class CycleStatistics(SimulationModel):
-    """Serializable measurements for one cycle or for the current world state."""
+    """Serializable measurements; population fields count fauna, never plant biomass."""
 
     cycle: int = Field(ge=0)
     version: int = Field(ge=0)
     species_count: int = Field(ge=0)
     total_population: int = Field(ge=0)
+    total_fauna: int = Field(default=0, ge=0)
     aggregated_population: int = Field(ge=0)
     individual_population: int = Field(ge=0)
     populations: tuple[SpeciesStatistics, ...]
@@ -158,6 +160,14 @@ class CycleStatistics(SimulationModel):
     deaths: int = Field(ge=0)
     predation_deaths: int = Field(ge=0)
     extinctions: int = Field(ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def backfill_total_fauna(cls, data: Any) -> Any:
+        """Read pre-2.1 cycle events while new statistics always emit both fauna fields."""
+        if isinstance(data, dict) and "total_fauna" not in data and "total_population" in data:
+            return {**data, "total_fauna": data["total_population"]}
+        return data
 
 
 class CycleReport(SimulationModel):

@@ -206,7 +206,9 @@ def run_persistence_benchmark(scale: str, cycles: int) -> dict[str, object]:
         database = Path(directory) / "benchmark.db"
         with SQLiteWorldRepository(database) as repository:
             service = SimulationService(repository)
-            world = service.create_world(name=f"Benchmark {scale}", scenario=scenario)
+            world = service.create_world(
+                name=f"Benchmark {scale}", scenario=scenario, world_id=BENCHMARK_WORLD_ID
+            )
             tracemalloc.start()
             started = time.perf_counter()
             for _ in range(cycles):

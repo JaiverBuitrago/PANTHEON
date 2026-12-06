@@ -1,5 +1,10 @@
 """State-derived ecological measurements shared by the engine and the bridge."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from uuid import UUID
+
 from pantheon.simulation.models import (
     CycleStatistics,
     SimulationScenario,
@@ -7,7 +12,77 @@ from pantheon.simulation.models import (
     SpeciesStatistics,
 )
 from pantheon.simulation.values import integer, number, text
-from pantheon.world.models import WorldState
+from pantheon.world.models import Entity, ResourceState, WorldState
+
+
+@dataclass(frozen=True, slots=True)
+class EcologyTotals:
+    """Canonical regional and global totals derived from the same entity collection."""
+
+    vegetation_by_region: Mapping[str, float]
+    wildlife_by_region: Mapping[str, int]
+    water_by_region: Mapping[str, float]
+    total_vegetation: float
+    total_water: float
+    total_wildlife: int
+
+
+def compute_ecology_totals(entities: Mapping[UUID, Entity]) -> EcologyTotals:
+    """Aggregate ecology once so regional attributes, resources, and statistics cannot drift."""
+    vegetation: dict[str, float] = {}
+    wildlife: dict[str, int] = {}
+    water: dict[str, float] = {}
+    for entity in entities.values():
+        attributes = entity.attributes
+        region_id = text(attributes.get("region_id"))
+        if not region_id:
+            continue
+        if entity.kind == "region":
+            water[region_id] = round(number(attributes.get("water")), 6)
+        elif entity.kind == "population":
+            if text(attributes.get("species_kind")) == SpeciesKind.PLANT.value:
+                vegetation[region_id] = vegetation.get(region_id, 0.0) + number(
+                    attributes.get("biomass")
+                )
+            else:
+                wildlife[region_id] = wildlife.get(region_id, 0) + integer(attributes.get("count"))
+        elif entity.kind == "individual":
+            wildlife[region_id] = wildlife.get(region_id, 0) + 1
+
+    vegetation_by_region = {
+        region_id: round(vegetation[region_id], 6) for region_id in sorted(vegetation)
+    }
+    wildlife_by_region = {region_id: wildlife[region_id] for region_id in sorted(wildlife)}
+    water_by_region = {region_id: water[region_id] for region_id in sorted(water)}
+    return EcologyTotals(
+        vegetation_by_region=vegetation_by_region,
+        wildlife_by_region=wildlife_by_region,
+        water_by_region=water_by_region,
+        total_vegetation=sum(vegetation_by_region.values()),
+        total_water=sum(water_by_region.values()),
+        total_wildlife=sum(wildlife_by_region.values()),
+    )
+
+
+def ecology_resources(totals: EcologyTotals) -> dict[str, ResourceState]:
+    """Build global resources directly from the canonical ecological totals."""
+    return {
+        "vegetation": ResourceState(
+            resource_type="vegetation",
+            quantity=Decimal(str(totals.total_vegetation)),
+            unit="biomass",
+        ),
+        "water": ResourceState(
+            resource_type="water",
+            quantity=Decimal(str(totals.total_water)),
+            unit="volume",
+        ),
+        "wildlife": ResourceState(
+            resource_type="wildlife",
+            quantity=Decimal(totals.total_wildlife),
+            unit="individuals",
+        ),
+    }
 
 
 def compute_statistics(
@@ -20,10 +95,11 @@ def compute_statistics(
     predation_deaths: int = 0,
     extinctions: int = 0,
 ) -> CycleStatistics:
-    """Derive deterministic population and resource totals from a state snapshot."""
+    """Derive deterministic fauna and resource totals from a state snapshot."""
     populations = [entity for entity in state.entities.values() if entity.kind == "population"]
     individuals = [entity for entity in state.entities.values() if entity.kind == "individual"]
     regions = [entity for entity in state.entities.values() if entity.kind == "region"]
+    totals = compute_ecology_totals(state.entities)
 
     species_statistics: list[SpeciesStatistics] = []
     for species in scenario.species:
@@ -61,23 +137,19 @@ def compute_statistics(
             )
         )
 
-    total_vegetation = sum(
-        number(population.attributes.get("biomass"))
-        for population in populations
-        if text(population.attributes.get("species_kind")) == SpeciesKind.PLANT.value
-    )
-    total_water = sum(number(region.attributes.get("water")) for region in regions)
+    fauna = [item for item in species_statistics if item.kind is not SpeciesKind.PLANT]
     return CycleStatistics(
         cycle=state.cycle,
         version=state.version,
         species_count=len(scenario.species),
-        total_population=sum(item.population for item in species_statistics),
-        aggregated_population=sum(item.aggregated for item in species_statistics),
-        individual_population=sum(item.individuals for item in species_statistics),
+        total_population=totals.total_wildlife,
+        total_fauna=totals.total_wildlife,
+        aggregated_population=sum(item.aggregated for item in fauna),
+        individual_population=sum(item.individuals for item in fauna),
         populations=tuple(species_statistics),
         region_count=len(regions),
-        total_vegetation=round(total_vegetation, 6),
-        total_water=round(total_water, 6),
+        total_vegetation=totals.total_vegetation,
+        total_water=totals.total_water,
         events=events,
         births=births,
         deaths=deaths,

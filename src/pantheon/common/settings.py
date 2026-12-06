@@ -13,6 +13,12 @@ _ENVIRONMENT_VARIABLES = {
     "data_dir": "PANTHEON_DATA_DIR",
     "log_dir": "PANTHEON_LOG_DIR",
     "sqlite_path": "PANTHEON_SQLITE_PATH",
+    "llm_provider": "PANTHEON_LLM_PROVIDER",
+    "llm_base_url": "PANTHEON_LLM_BASE_URL",
+    "nvidia_api_key": "NVIDIA_API_KEY",
+    "kami_sama_model": "PANTHEON_KAMI_SAMA_MODEL",
+    "kami_naturaleza_model": "PANTHEON_KAMI_NATURALEZA_MODEL",
+    "kami_orden_model": "PANTHEON_KAMI_ORDEN_MODEL",
 }
 
 
@@ -26,6 +32,12 @@ class Settings(BaseModel):
     data_dir: Path = Path("data")
     log_dir: Path = Path("logs")
     sqlite_path: Path = Path("data/pantheon.db")
+    llm_provider: str | None = None
+    llm_base_url: str | None = None
+    nvidia_api_key: str | None = None
+    kami_sama_model: str | None = None
+    kami_naturaleza_model: str | None = None
+    kami_orden_model: str | None = None
 
     @classmethod
     def from_env(cls, env_file: Path | None = Path(".env")) -> Self:

@@ -1,12 +1,19 @@
 """Application service enforcing proposal, decision, and execution invariants."""
 
 from collections.abc import Iterable
+from datetime import datetime
+from typing import Any, cast
 from uuid import UUID, uuid4
 
+from pantheon.simulation.models import SimulationScenario, SpeciesConfig, SpeciesKind
 from pantheon.world.actions import (
     ActionContext,
     ActionExecutor,
+    ActionResult,
+    ActionType,
+    CreateEntityAction,
     EntityActionExecutor,
+    UpdateEntityAttributesAction,
 )
 from pantheon.world.errors import (
     DecisionValidationError,
@@ -23,6 +30,7 @@ from pantheon.world.models import (
     ActionProposal,
     DecisionRecord,
     DecisionResult,
+    Entity,
     EvaluationRecord,
     EvaluationResult,
     ExecutionRecord,
@@ -139,15 +147,132 @@ class WorldService:
                 raise WorldDomainError("world metadata and state versions are inconsistent")
 
             execution_id = uuid4()
-            executed_at = utc_now()
-            action_result = self._action_executor.execute(
-                ActionContext(
-                    state=previous_state,
-                    proposal=proposal,
-                    execution_id=execution_id,
-                    executed_at=executed_at,
+            # Use logical simulation time so that entities created by agent
+            # actions have created_at/updated_at consistent with the simulation
+            # timeline, avoiding updated_at < created_at validation errors.
+            # Import locally to avoid circular dependency with pantheon.simulation.
+            from pantheon.simulation.scenario import simulation_time
+            from pantheon.world.immutable import thaw_value
+
+            raw_scenario = world.configuration.settings.get("simulation")
+            if raw_scenario is not None:
+                scenario = SimulationScenario.model_validate(thaw_value(raw_scenario))
+                executed_at = simulation_time(scenario, previous_state.cycle + 1)
+            else:
+                scenario = None
+                executed_at = utc_now()
+
+            # Resolve region_id from changes dict for adjust_region_resource.
+            # tune_species_traits y relocate_population se resuelven aquí mismo
+            # porque operan sobre la configuración del mundo o varias entidades,
+            # no sobre una sola entidad de región.
+            skip_executor = False
+            if isinstance(proposal.action, UpdateEntityAttributesAction):
+                changes = dict(proposal.action.changes)
+                governance_action = changes.pop("_governance_action", None)
+                if governance_action == "tune_species_traits":
+                    resulting_state, events, updated_world = self._tune_species_traits(
+                        world, scenario, previous_state, changes, executed_at
+                    )
+                    action_result = ActionResult(state=resulting_state, events=events)
+                    world = updated_world
+                    skip_executor = True
+                elif governance_action == "relocate_population":
+                    resulting_state, events, updated_world = self._relocate_population(
+                        world,
+                        scenario,
+                        previous_state,
+                        changes,
+                        executed_at,
+                        proposal.proposal_id,
+                        execution_id,
+                    )
+                    action_result = ActionResult(state=resulting_state, events=events)
+                    world = updated_world
+                    skip_executor = True
+                else:
+                    region_id = changes.pop("_region_id", None)
+                    if region_id is not None:
+                        # Find the region entity_id from previous_state.entities
+                        found_entity_id = None
+                        for entity in previous_state.entities.values():
+                            if (
+                                entity.kind == "region"
+                                and entity.attributes.get("region_id") == region_id
+                            ):
+                                found_entity_id = entity.entity_id
+                                break
+                        if found_entity_id is not None:
+                            # Rebuild proposal with correct entity_id
+                            proposal = ActionProposal(
+                                proposal_id=proposal.proposal_id,
+                                world_id=proposal.world_id,
+                                proposer=proposal.proposer,
+                                description=proposal.description,
+                                action=UpdateEntityAttributesAction(
+                                    action_type=ActionType.UPDATE_ENTITY_ATTRIBUTES,
+                                    entity_id=found_entity_id,
+                                    changes=changes,
+                                ),
+                                base_world_version=proposal.base_world_version,
+                            )
+            if not skip_executor:
+                action_result = self._action_executor.execute(
+                    ActionContext(
+                        state=previous_state,
+                        proposal=proposal,
+                        execution_id=execution_id,
+                        executed_at=executed_at,
+                    )
                 )
-            )
+            # For create_species, register the new species in world configuration
+            if isinstance(proposal.action, CreateEntityAction):
+                entity_draft = proposal.action.entity
+                attributes = entity_draft.attributes
+                species_id = str(attributes.get("species_id", ""))
+                if species_id:
+                    raw_scenario = world.configuration.settings.get("simulation")
+                    if raw_scenario is not None:
+                        scenario = SimulationScenario.model_validate(thaw_value(raw_scenario))
+                        existing_species_ids = {s.species_id for s in scenario.species}
+                        if species_id not in existing_species_ids:
+                            rr = attributes.get("reproduction_rate")
+                            mr = attributes.get("mortality_rate")
+                            cr = attributes.get("consumption_rate")
+                            eg = attributes.get("energy_gain")
+                            ec = attributes.get("energy_cost")
+                            st = attributes.get("starvation_threshold")
+                            ie = attributes.get("initial_energy")
+                            ma = attributes.get("max_age")
+                            new_species = SpeciesConfig(
+                                species_id=species_id,
+                                name=str(attributes.get("name", species_id)),
+                                kind=SpeciesKind(str(attributes.get("species_kind", "herbivore"))),
+                                reproduction_rate=float(rr)
+                                if isinstance(rr, (int, float))
+                                else 0.1,
+                                mortality_rate=float(mr) if isinstance(mr, (int, float)) else 0.05,
+                                consumption_rate=float(cr) if isinstance(cr, (int, float)) else 1.0,
+                                energy_gain=float(eg) if isinstance(eg, (int, float)) else 16.0,
+                                energy_cost=float(ec) if isinstance(ec, (int, float)) else 7.0,
+                                starvation_threshold=float(st)
+                                if isinstance(st, (int, float))
+                                else 28.0,
+                                initial_energy=float(ie) if isinstance(ie, (int, float)) else 68.0,
+                                max_age=int(ma) if isinstance(ma, (int, float)) else 24,
+                            )
+                            new_species_list = [*list(scenario.species), new_species]
+                            new_settings = dict(world.configuration.settings)
+                            new_settings["simulation"] = scenario.model_copy(
+                                update={"species": tuple(new_species_list)}
+                            ).model_dump(mode="json")
+                            world = world.model_copy(
+                                update={
+                                    "configuration": world.configuration.model_copy(
+                                        update={"settings": new_settings}
+                                    )
+                                }
+                            )
             execution = ExecutionRecord(
                 execution_id=execution_id,
                 world_id=world_id,
@@ -172,6 +297,222 @@ class WorldService:
                 updated_decision,
             )
             return execution
+
+    def _tune_species_traits(
+        self,
+        world: World,
+        scenario: SimulationScenario | None,
+        previous_state: WorldState,
+        changes: dict[str, Any],
+        executed_at: datetime,
+    ) -> tuple[WorldState, tuple[WorldEvent, ...], World]:
+        """Ajusta reproduction_rate / mortality_rate / food_requirement de una especie en la configuración del mundo."""
+        species_id = str(changes.get("species_id", ""))
+        new_reproduction_rate = changes.get("new_reproduction_rate")
+        new_mortality_rate = changes.get("new_mortality_rate")
+        new_food_requirement = changes.get("new_food_requirement")
+
+        if scenario is None or not species_id:
+            raise WorldDomainError("no se pueden ajustar rasgos sin configuración de simulación")
+
+        species_list = list(scenario.species)
+        target_index = None
+        for index, species in enumerate(species_list):
+            if species.species_id == species_id:
+                target_index = index
+                break
+        if target_index is None:
+            raise WorldDomainError(
+                f"especie {species_id} no encontrada en la configuración del mundo"
+            )
+
+        species = species_list[target_index]
+        update: dict[str, Any] = {}
+        if new_reproduction_rate is not None:
+            value = float(new_reproduction_rate)
+            if not 0.01 <= value <= 0.95:
+                raise WorldDomainError("new_reproduction_rate debe estar entre 0.01 y 0.95")
+            update["reproduction_rate"] = value
+        if new_mortality_rate is not None:
+            value = float(new_mortality_rate)
+            if not 0.01 <= value <= 0.95:
+                raise WorldDomainError("new_mortality_rate debe estar entre 0.01 y 0.95")
+            update["mortality_rate"] = value
+        if new_food_requirement is not None:
+            value = float(new_food_requirement)
+            if value < 0:
+                raise WorldDomainError("food_requirement no puede ser negativo")
+            update["food_requirement"] = value
+
+        updated_species = species.model_copy(update=update)
+        species_list[target_index] = updated_species
+        new_settings = dict(world.configuration.settings)
+        new_settings["simulation"] = scenario.model_copy(
+            update={"species": tuple(species_list)}
+        ).model_dump(mode="json")
+        updated_world = world.model_copy(
+            update={
+                "configuration": world.configuration.model_copy(update={"settings": new_settings})
+            }
+        )
+
+        resulting_state = WorldState(
+            world_id=previous_state.world_id,
+            cycle=previous_state.cycle,
+            entities=previous_state.entities,
+            resources=previous_state.resources,
+            version=previous_state.version + 1,
+        )
+        return resulting_state, (), updated_world
+
+    def _relocate_population(
+        self,
+        world: World,
+        scenario: SimulationScenario | None,
+        previous_state: WorldState,
+        changes: dict[str, Any],
+        executed_at: datetime,
+        proposal_id: UUID,
+        execution_id: UUID,
+    ) -> tuple[WorldState, tuple[WorldEvent, ...], World]:
+        """Traslada count individuos de una especie de una región origen a una región destino.
+
+        Busca la población origen directamente entre las entidades activas del
+        WorldState por ``species_id`` + ``region_id`` (sin depender de un
+        entity_id determinista precalculado). Si hay menos individuos de los
+        solicitados pero al menos uno, traslada los disponibles en lugar de
+        fallar.
+        """
+        # Import locally to avoid circular dependency with pantheon.simulation.
+        from pantheon.simulation.scenario import population_entity_id
+
+        species_id = str(changes.get("relocate_species_id", ""))
+        source_region_id = str(changes.get("relocate_source_region_id", ""))
+        target_region_id = str(changes.get("relocate_target_region_id", ""))
+        count = int(changes.get("relocate_count", 0))
+
+        if not species_id or not source_region_id or not target_region_id or count <= 0:
+            raise WorldDomainError("parámetros de relocate_population incompletos")
+        if source_region_id == target_region_id:
+            raise WorldDomainError("la región origen y la región destino deben ser distintas")
+
+        target_entity_id = population_entity_id(world.world_id, species_id, target_region_id)
+
+        entities = dict(previous_state.entities)
+
+        # Buscar población origen por species_id + region_id (no por entity_id fijo).
+        source_entity = None
+        for entity in entities.values():
+            if (
+                entity.kind == "population"
+                and entity.attributes.get("species_id") == species_id
+                and entity.attributes.get("region_id") == source_region_id
+                and cast(int, entity.attributes.get("count", 0)) > 0
+            ):
+                source_entity = entity
+                break
+
+        if source_entity is None:
+            raise WorldDomainError(
+                f"no hay población activa de {species_id} en la región origen {source_region_id}"
+            )
+
+        source_count = cast(int, source_entity.attributes.get("count", 0))
+        actual_moved = min(count, source_count)
+        if actual_moved <= 0:
+            raise WorldDomainError(
+                f"población insuficiente en {source_region_id} para relocalizar {count} individuos"
+            )
+
+        # Descontar en la región origen.
+        new_source_count = source_count - actual_moved
+        new_source_attrs = dict(source_entity.attributes)
+        new_source_attrs["count"] = new_source_count
+        new_source_attrs = {key: new_source_attrs[key] for key in sorted(new_source_attrs)}
+        updated_source = Entity.model_validate(
+            {
+                **source_entity.model_dump(),
+                "attributes": new_source_attrs,
+                "updated_at": executed_at,
+            }
+        )
+        entities[source_entity.entity_id] = updated_source
+
+        # Sumar (o crear) en la región destino.
+        target_entity = entities.get(target_entity_id)
+        if target_entity is not None and target_entity.kind == "population":
+            target_count = cast(int, target_entity.attributes.get("count", 0)) + actual_moved
+            new_target_attrs = dict(target_entity.attributes)
+            new_target_attrs["count"] = target_count
+            new_target_attrs = {key: new_target_attrs[key] for key in sorted(new_target_attrs)}
+            updated_target = Entity.model_validate(
+                {
+                    **target_entity.model_dump(),
+                    "attributes": new_target_attrs,
+                    "updated_at": executed_at,
+                }
+            )
+            entities[target_entity.entity_id] = updated_target
+        else:
+            base_attrs = dict(source_entity.attributes) if source_entity else {}
+            new_target_attrs = {
+                "species_id": species_id,
+                "species_kind": base_attrs.get("species_kind", "herbivore"),
+                "region_id": target_region_id,
+                "count": actual_moved,
+                "biomass": float(cast(float, base_attrs.get("biomass", 0.0))),
+                "energy": float(cast(float, base_attrs.get("energy", 60.0))),
+                "age": float(cast(float, base_attrs.get("age", 0.0))),
+            }
+            new_target_attrs = {key: new_target_attrs[key] for key in sorted(new_target_attrs)}
+            new_entity = Entity(
+                entity_id=target_entity_id,
+                world_id=world.world_id,
+                category=source_entity.category,
+                kind="population",
+                name=f"{species_id} @ {target_region_id}",
+                attributes=new_target_attrs,
+                created_at=executed_at,
+                updated_at=executed_at,
+            )
+            entities[new_entity.entity_id] = new_entity
+
+        # Evento de auditoría con correlación de ejecución (cuenta real movida).
+        event = WorldEvent(
+            world_id=world.world_id,
+            cycle=previous_state.cycle,
+            event_type="population.relocated",
+            entity_ids=(source_entity.entity_id, target_entity_id),
+            data={
+                "species_id": species_id,
+                "source_region_id": source_region_id,
+                "target_region_id": target_region_id,
+                "count": actual_moved,
+                "requested_count": count,
+            },
+            recorded_at=executed_at,
+            proposal_id=proposal_id,
+            execution_id=execution_id,
+        )
+
+        ordered_entities: dict[UUID, Entity] = {}
+        for entity_id in sorted(entities, key=str):
+            entity = entities[entity_id]
+            ordered_entities[entity_id] = Entity.model_validate(
+                {
+                    **entity.model_dump(),
+                    "attributes": {k: entity.attributes[k] for k in sorted(entity.attributes)},
+                }
+            )
+
+        resulting_state = WorldState(
+            world_id=previous_state.world_id,
+            cycle=previous_state.cycle,
+            entities=ordered_entities,
+            resources=previous_state.resources,
+            version=previous_state.version + 1,
+        )
+        return resulting_state, (event,), world
 
     def record_event(self, event: WorldEvent) -> WorldEvent:
         """Record an external occurrence without changing state or impersonating an execution."""

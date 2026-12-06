@@ -1,8 +1,7 @@
 """Default experimental ecosystem and deterministic initial-state construction."""
 
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_OID, NAMESPACE_URL, UUID, uuid5
 
 from pantheon.simulation.models import (
     RegionConfig,
@@ -12,9 +11,9 @@ from pantheon.simulation.models import (
     SpeciesKind,
     Terrain,
 )
-from pantheon.simulation.values import integer, number
+from pantheon.simulation.statistics import compute_ecology_totals, ecology_resources
 from pantheon.world.actions import EntityCategory
-from pantheon.world.models import Entity, ResourceState, WorldState
+from pantheon.world.models import Entity, WorldState
 
 SIMULATION_NAMESPACE = uuid5(NAMESPACE_URL, "https://pantheon.local/simulation")
 SIMULATION_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
@@ -23,6 +22,11 @@ SIMULATION_EPOCH = datetime(2000, 1, 1, tzinfo=UTC)
 def simulation_time(scenario: SimulationScenario, cycle: int) -> datetime:
     """Return a deterministic logical timestamp, independent from the wall clock."""
     return SIMULATION_EPOCH + timedelta(seconds=scenario.cycle_duration_seconds * cycle)
+
+
+def scenario_world_id(scenario: SimulationScenario) -> UUID:
+    """Return the stable public identity shared by independent runs of one scenario and seed."""
+    return uuid5(NAMESPACE_OID, f"{scenario.scenario_id}:{scenario.seed}")
 
 
 def region_entity_id(world_id: UUID, region_id: str) -> UUID:
@@ -353,39 +357,32 @@ def build_initial_state(world_id: UUID, scenario: SimulationScenario) -> WorldSt
     if settlement is not None:
         entities[settlement.entity_id] = settlement
 
-    vegetation = sum(
-        number(entity.attributes.get("biomass"))
-        for entity in entities.values()
-        if entity.kind == "population"
-        and entity.attributes.get("species_kind") == SpeciesKind.PLANT.value
-    )
-    water = sum(
-        number(entity.attributes.get("water"))
-        for entity in entities.values()
-        if entity.kind == "region"
-    )
-    wildlife = sum(
-        integer(entity.attributes.get("count"))
-        for entity in entities.values()
-        if entity.kind == "population"
-        and entity.attributes.get("species_kind") != SpeciesKind.PLANT.value
-    ) + sum(1 for entity in entities.values() if entity.kind == "individual")
+    totals = compute_ecology_totals(entities)
+    for region in scenario.regions:
+        entity_id = region_entity_id(world_id, region.region_id)
+        entity = entities[entity_id]
+        attributes = dict(entity.attributes)
+        attributes.update(
+            {
+                "vegetation": totals.vegetation_by_region.get(region.region_id, 0.0),
+                "wildlife": totals.wildlife_by_region.get(region.region_id, 0),
+            }
+        )
+        entities[entity_id] = Entity.model_validate(
+            {**entity.model_dump(), "attributes": attributes}
+        )
 
-    resources = {
-        "vegetation": ResourceState(
-            resource_type="vegetation", quantity=Decimal(str(round(vegetation, 6))), unit="biomass"
-        ),
-        "water": ResourceState(
-            resource_type="water", quantity=Decimal(str(round(water, 6))), unit="volume"
-        ),
-        "wildlife": ResourceState(
-            resource_type="wildlife", quantity=Decimal(wildlife), unit="individuals"
-        ),
-    }
+    ordered_entities: dict[UUID, Entity] = {}
+    for entity_id in sorted(entities, key=str):
+        entity = entities[entity_id]
+        attributes = {key: entity.attributes[key] for key in sorted(entity.attributes)}
+        ordered_entities[entity_id] = Entity.model_validate(
+            {**entity.model_dump(), "attributes": attributes}
+        )
     return WorldState(
         world_id=world_id,
         cycle=0,
-        entities=entities,
-        resources=resources,
+        entities=ordered_entities,
+        resources=ecology_resources(totals),
         version=0,
     )

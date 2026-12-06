@@ -38,6 +38,7 @@ class SQLiteWorldRepository:
 
     def __init__(self, database: str | Path, *, timeout_seconds: float = 5.0) -> None:
         database_string = str(database)
+        self._database_path = database_string
         if database_string != ":memory:":
             Path(database_string).parent.mkdir(parents=True, exist_ok=True)
         self._connection = sqlite3.connect(
@@ -326,10 +327,15 @@ class SQLiteWorldRepository:
         expected_version = previous.version
         cursor = self._connection.execute(
             """
-            UPDATE worlds SET state_version = ?
+            UPDATE worlds SET state_version = ?, configuration_json = ?
             WHERE world_id = ? AND state_version = ?
             """,
-            (world.state_version, str(world.world_id), expected_version),
+            (
+                world.state_version,
+                _json(world.configuration.model_dump(mode="json")),
+                str(world.world_id),
+                expected_version,
+            ),
         )
         if cursor.rowcount != 1:
             raise StaleProposalError("world changed before the execution could be committed")
@@ -411,10 +417,15 @@ class SQLiteWorldRepository:
         expected_version = previous.version
         cursor = self._connection.execute(
             """
-            UPDATE worlds SET state_version = ?
+            UPDATE worlds SET state_version = ?, configuration_json = ?
             WHERE world_id = ? AND state_version = ?
             """,
-            (world.state_version, str(world.world_id), expected_version),
+            (
+                world.state_version,
+                _json(world.configuration.model_dump(mode="json")),
+                str(world.world_id),
+                expected_version,
+            ),
         )
         if cursor.rowcount != 1:
             raise StaleWorldStateError("world changed before the cycle could be committed")

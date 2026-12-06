@@ -5,7 +5,6 @@ import math
 import random
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
 from typing import cast
 from uuid import UUID, uuid5
 
@@ -21,12 +20,16 @@ from pantheon.simulation.scenario import (
     SIMULATION_NAMESPACE,
     individual_entity_id,
 )
-from pantheon.simulation.statistics import compute_statistics
+from pantheon.simulation.statistics import (
+    compute_ecology_totals,
+    compute_statistics,
+    ecology_resources,
+)
 from pantheon.simulation.values import integer as _integer
 from pantheon.simulation.values import number as _number
 from pantheon.simulation.values import text as _text
 from pantheon.world.actions import EntityCategory
-from pantheon.world.models import Entity, ResourceState, WorldEvent, WorldState
+from pantheon.world.models import Entity, WorldEvent, WorldState
 
 _MAX_ENERGY = 100.0
 
@@ -161,29 +164,42 @@ class EcosystemEngine:
         region_states: dict[str, _RegionState] = {}
         populations: list[_PopulationState] = []
         individuals: list[_IndividualState] = []
+
+        # Regions must be complete before any entity that references them is loaded.
+        for entity in state.entities.values():
+            if entity.kind != "region":
+                continue
+            attributes = entity.attributes
+            region_id = _text(attributes.get("region_id"))
+            if not region_id:
+                raise ValueError(f"region entity {entity.entity_id} is missing region_id")
+            region_states[region_id] = _RegionState(
+                entity=entity,
+                region_id=region_id,
+                water=_number(attributes.get("water")),
+                water_capacity=_number(attributes.get("water_capacity")),
+                water_replenishment=_number(attributes.get("water_replenishment")),
+                plant_capacity=_number(attributes.get("plant_capacity")),
+                x=_integer(attributes.get("x")),
+                y=_integer(attributes.get("y")),
+                width=_integer(attributes.get("width"), 1),
+                height=_integer(attributes.get("height"), 1),
+            )
+
         for entity in state.entities.values():
             attributes = entity.attributes
-            if entity.kind == "region":
+            if entity.kind == "population":
+                species_id = _text(attributes.get("species_id"))
+                species = species_by_id.get(species_id)
+                if species is None:
+                    raise ValueError(
+                        f"population {entity.entity_id} references unknown species {species_id!r}"
+                    )
                 region_id = _text(attributes.get("region_id"))
-                if not region_id:
-                    continue
-                region_states[region_id] = _RegionState(
-                    entity=entity,
-                    region_id=region_id,
-                    water=_number(attributes.get("water")),
-                    water_capacity=_number(attributes.get("water_capacity")),
-                    water_replenishment=_number(attributes.get("water_replenishment")),
-                    plant_capacity=_number(attributes.get("plant_capacity")),
-                    x=_integer(attributes.get("x")),
-                    y=_integer(attributes.get("y")),
-                    width=_integer(attributes.get("width"), 1),
-                    height=_integer(attributes.get("height"), 1),
-                )
-            elif entity.kind == "population":
-                species = species_by_id.get(_text(attributes.get("species_id")))
-                region_id = _text(attributes.get("region_id"))
-                if species is None or region_id not in region_states:
-                    continue
+                if region_id not in region_states:
+                    raise ValueError(
+                        f"population {entity.entity_id} references unknown region {region_id!r}"
+                    )
                 populations.append(
                     _PopulationState(
                         entity=entity,
@@ -196,10 +212,17 @@ class EcosystemEngine:
                     )
                 )
             elif entity.kind == "individual":
-                species = species_by_id.get(_text(attributes.get("species_id")))
+                species_id = _text(attributes.get("species_id"))
+                species = species_by_id.get(species_id)
+                if species is None:
+                    raise ValueError(
+                        f"individual {entity.entity_id} references unknown species {species_id!r}"
+                    )
                 region_id = _text(attributes.get("region_id"))
-                if species is None or region_id not in region_states:
-                    continue
+                if region_id not in region_states:
+                    raise ValueError(
+                        f"individual {entity.entity_id} references unknown region {region_id!r}"
+                    )
                 individuals.append(
                     _IndividualState(
                         entity=entity,
@@ -624,37 +647,7 @@ class EcosystemEngine:
                 },
             )
 
-        # 7. Materialize the resulting entities.
-        for region in region_states.values():
-            vegetation = sum(
-                population.biomass
-                for population in populations
-                if population.region_id == region.region_id
-                and population.species.kind is SpeciesKind.PLANT
-                and not population.removed
-            )
-            wildlife = sum(
-                population.count
-                for population in populations
-                if population.region_id == region.region_id
-                and population.species.kind is not SpeciesKind.PLANT
-                and not population.removed
-            ) + sum(
-                1
-                for individual in individuals
-                if individual.region_id == region.region_id and not individual.removed
-            )
-            attributes = dict(region.entity.attributes)
-            attributes.update(
-                {
-                    "water": round(region.water, 6),
-                    "vegetation": round(vegetation, 6),
-                    "wildlife": wildlife,
-                }
-            )
-            entities[region.entity.entity_id] = _updated_entity(
-                region.entity, attributes, logical_time
-            )
+        # 7. Materialize populations and individuals before deriving any ecological totals.
         for population in populations:
             if population.removed:
                 entities.pop(population.entity.entity_id, None)
@@ -688,41 +681,41 @@ class EcosystemEngine:
                 individual.entity, attributes, logical_time
             )
 
-        # 8. Recompute global resources from the resulting regions and populations.
-        total_vegetation = sum(
-            population.biomass
-            for population in populations
-            if population.species.kind is SpeciesKind.PLANT and not population.removed
-        )
-        total_water = sum(region.water for region in region_states.values())
-        total_wildlife = sum(
-            population.count
-            for population in populations
-            if population.species.kind is not SpeciesKind.PLANT and not population.removed
-        ) + sum(1 for individual in individuals if not individual.removed)
-        resources = {
-            "vegetation": ResourceState(
-                resource_type="vegetation",
-                quantity=Decimal(str(round(total_vegetation, 6))),
-                unit="biomass",
-            ),
-            "water": ResourceState(
-                resource_type="water",
-                quantity=Decimal(str(round(total_water, 6))),
-                unit="volume",
-            ),
-            "wildlife": ResourceState(
-                resource_type="wildlife",
-                quantity=Decimal(total_wildlife),
-                unit="individuals",
-            ),
-        }
+        # Water is part of the same entity source of truth used by the shared aggregation.
+        for region in region_states.values():
+            attributes = dict(region.entity.attributes)
+            attributes["water"] = round(region.water, 6)
+            entities[region.entity.entity_id] = _updated_entity(
+                region.entity, attributes, logical_time
+            )
+
+        totals = compute_ecology_totals(entities)
+        for region in region_states.values():
+            entity = entities[region.entity.entity_id]
+            attributes = dict(entity.attributes)
+            attributes.update(
+                {
+                    "vegetation": totals.vegetation_by_region.get(region.region_id, 0.0),
+                    "wildlife": totals.wildlife_by_region.get(region.region_id, 0),
+                }
+            )
+            entities[region.entity.entity_id] = _updated_entity(entity, attributes, logical_time)
+
+        # 8. Canonical ordering and shared totals make memory and SQLite round-trips identical.
+        ordered_entities: dict[UUID, Entity] = {}
+        for entity_id in sorted(entities, key=str):
+            entity = entities[entity_id]
+            attributes = {key: entity.attributes[key] for key in sorted(entity.attributes)}
+            ordered_entities[entity_id] = Entity.model_validate(
+                {**entity.model_dump(), "attributes": attributes}
+            )
+        resources = ecology_resources(totals)
 
         # 9. Species statistics and the closing cycle event.
         resulting_state = WorldState(
             world_id=world_id,
             cycle=next_cycle,
-            entities=entities,
+            entities=ordered_entities,
             resources=resources,
             version=next_version,
         )

@@ -33,12 +33,26 @@ def _build_parser() -> argparse.ArgumentParser:
     init.add_argument("--description", default=None)
     init.add_argument("--seed", type=int, default=2026)
     init.add_argument("--scenario-file", type=Path, default=None)
+    init_identity = init.add_mutually_exclusive_group()
+    init_identity.add_argument("--world-id", type=UUID, default=None)
+    init_identity.add_argument(
+        "--random-id",
+        action="store_true",
+        help="Generate a random identity instead of a stable one",
+    )
 
     reset = subparsers.add_parser("reset", help="Create a fresh world and keep the old one")
     reset.add_argument("--name", default="Green Valley")
     reset.add_argument("--description", default=None)
     reset.add_argument("--seed", type=int, default=2026)
     reset.add_argument("--scenario-file", type=Path, default=None)
+    reset_identity = reset.add_mutually_exclusive_group()
+    reset_identity.add_argument("--world-id", type=UUID, default=None)
+    reset_identity.add_argument(
+        "--random-id",
+        action="store_true",
+        help="Generate a random identity instead of a stable one",
+    )
 
     for name, help_text in (
         ("step", "Advance exactly one cycle"),
@@ -76,6 +90,8 @@ def _dispatch(
             name=args.name,
             description=args.description,
             scenario=scenario,
+            world_id=args.world_id,
+            random_id=args.random_id,
         )
         return {
             "status": "ok",

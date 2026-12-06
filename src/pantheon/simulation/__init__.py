@@ -20,6 +20,7 @@ from pantheon.simulation.models import (
 from pantheon.simulation.scenario import (
     build_initial_state,
     default_scenario,
+    scenario_world_id,
     simulation_time,
 )
 from pantheon.simulation.service import SimulationService
@@ -44,5 +45,6 @@ __all__ = [
     "build_initial_state",
     "compute_statistics",
     "default_scenario",
+    "scenario_world_id",
     "simulation_time",
 ]

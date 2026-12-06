@@ -23,15 +23,18 @@ Godot (presentación)  →  CLI JSON (puente)  →  SimulationService  →  Worl
 
 ## Determinismo
 
-- Los identificadores se derivan con `uuid5` y el espacio `SIMULATION_NAMESPACE`. Repetir el
-  mismo escenario y la misma secuencia produce los mismos identificadores.
+- Los identificadores se derivan con `uuid5` y el espacio `SIMULATION_NAMESPACE`. Por defecto,
+  `world_id` es `uuid5(NAMESPACE_OID, f"{scenario_id}:{seed}")`; repetir el mismo escenario y
+  la misma secuencia en bases independientes produce los mismos identificadores y estados. Se
+  puede indicar un `world_id` explícito o solicitar aleatoriedad con `random_id` / `--random-id`.
 - El tiempo lógico parte de `2000-01-01T00:00:00Z` y avanza
   `cycle_duration_seconds * cycle`. No depende de `datetime.now()`.
 - Cada especie y ciclo usan un generador derivado de
   `sha256(f"{seed}:{cycle}:{label}")`, de modo que el orden de ejecución no introduce azar
   compartido.
-- Las colecciones se ordenan por identificador antes de simular. Un mundo con el mismo
-  `world_id`, escenario y semilla es reproducible ciclo a ciclo.
+- El motor carga primero todas las regiones y después poblaciones e individuos. Las colecciones
+  se ordenan por identificador antes de simular, por lo que recargar el estado desde SQLite no
+  altera el resultado. Una referencia a una región o especie inexistente se rechaza explícitamente.
 
 ## Representación híbrida
 
@@ -59,6 +62,11 @@ Cada ciclo ejecuta, en orden determinista:
 
 Los eventos incluyen `population.births`, `population.deaths`, `population.predation`,
 `population.extinct`, `population.individualized`, `individual.died` y `cycle.completed`.
+
+Los atributos regionales `vegetation` y `wildlife`, los recursos globales y las estadísticas se
+derivan de la misma colección final de entidades, también en el ciclo 0. `total_population` y
+`total_fauna` cuentan únicamente fauna agregada e individual; la biomasa vegetal se informa por
+separado en `total_vegetation` y nunca se suma como si fueran animales.
 
 ## Escenario predeterminado
 
@@ -88,8 +96,11 @@ uv run python -m pantheon.simulation.cli --db data/pantheon.db scenario --world-
 uv run python -m pantheon.simulation.cli --db data/pantheon.db list
 ```
 
-`init` y `reset` aceptan `--name`, `--seed` y `--scenario-file`. `reset` crea un mundo nuevo y
-conserva el anterior; no borra historia.
+`init` y `reset` aceptan `--name`, `--seed` y `--scenario-file`, además de `--world-id` o
+`--random-id` (mutuamente excluyentes). Sin esas opciones, la identidad es determinista; para
+crear otro mundo con el mismo escenario y semilla en una base que ya lo contiene hay que indicar
+otro `--world-id` o usar `--random-id`. `reset` crea un mundo nuevo y conserva el anterior; no
+borra historia. El botón Reset de Godot solicita explícitamente `--random-id`.
 
 La instantánea contiene `world`, `scenario`, `state`, `statistics`, `regions`, `populations`,
 `individuals`, `settlements`, `events` y `last_cycle`. Se construye dentro de una única
@@ -115,7 +126,7 @@ godot --path visualization/godot
 
 La interfaz permite iniciar o pausar la simulación, avanzar un ciclo, ejecutar diez, cambiar
 la velocidad, reiniciar el escenario y seleccionar regiones, poblaciones o individuos. El
-panel muestra ciclo, versión, especies, población agregada e individual, vegetación, agua,
+panel muestra ciclo, versión, especies, fauna agregada e individual, vegetación, agua,
 nacimientos, muertes, depredación, extinciones y eventos.
 
 La sesión guarda el `world_id` en `user://pantheon_session.cfg`. Si la base no existe o el
@@ -123,10 +134,11 @@ mundo guardado ya no está, se crea un mundo nuevo.
 
 ## Pruebas
 
-- `tests/unit/test_simulation_engine.py`: determinismo, recursos, alimentación, reproducción,
-  capacidad de carga, extinción e individualización.
-- `tests/integration/test_simulation_workflow.py`: persistencia, historial de ciclos,
-  reapertura, rollback, concurrencia, instantánea y puente CLI.
+- `tests/unit/test_simulation_engine.py`: determinismo, carga independiente del orden, recursos,
+  alimentación, reproducción, capacidad de carga, extinción e individualización.
+- `tests/integration/test_simulation_workflow.py`: persistencia, equivalencia exacta con el motor
+  en memoria, hashes de mundos independientes, invariantes de métricas, historial, reapertura,
+  rollback, concurrencia, instantánea y puente CLI.
 
 ## Rendimiento medido
 

@@ -253,9 +253,9 @@ func _format_stats(snapshot: Dictionary) -> String:
 		"[b]Species[/b] %s    [b]Regions[/b] %s"
 		% [stats.get("species_count", 0), stats.get("region_count", 0)]
 	)
-	lines.append("[b]Total population[/b] %s" % stats.get("total_population", 0))
+	lines.append("[b]Total fauna[/b] %s" % stats.get("total_fauna", stats.get("total_population", 0)))
 	lines.append(
-		"Aggregated: %s    Individuals: %s"
+		"Aggregated fauna: %s    Individuals: %s"
 		% [stats.get("aggregated_population", 0), stats.get("individual_population", 0)]
 	)
 	lines.append(
@@ -358,7 +358,7 @@ func _reset_world() -> void:
 	start_button.text = "Start"
 	busy = true
 	_set_status("Resetting the scenario...")
-	var response := _run_bridge(["reset", "--name", "Green Valley"])
+	var response := _run_bridge(["reset", "--name", "Green Valley", "--random-id"])
 	busy = false
 	if str(response.get("status", "")) == "ok":
 		world_id = str(response.get("world_id", ""))

@@ -11,6 +11,7 @@ from pantheon.simulation.scenario import (
     SIMULATION_NAMESPACE,
     build_initial_state,
     default_scenario,
+    scenario_world_id,
     simulation_time,
 )
 from pantheon.simulation.statistics import compute_statistics
@@ -44,12 +45,21 @@ class SimulationService:
         name: str,
         scenario: SimulationScenario | None = None,
         description: str | None = None,
+        world_id: UUID | None = None,
+        random_id: bool = False,
     ) -> World:
-        """Create a world whose version-zero state is the scenario's initial ecosystem."""
+        """Create a world with a reproducible identity unless randomness is explicitly requested."""
+        if world_id is not None and random_id:
+            raise ValueError("world_id and random_id are mutually exclusive")
         active_scenario = scenario or default_scenario()
-        world_id = uuid4()
+        if world_id is not None:
+            selected_world_id = world_id
+        elif random_id:
+            selected_world_id = uuid4()
+        else:
+            selected_world_id = scenario_world_id(active_scenario)
         world = World(
-            world_id=world_id,
+            world_id=selected_world_id,
             name=name,
             description=description,
             created_at=utc_now(),
@@ -58,8 +68,10 @@ class SimulationService:
                 settings={"simulation": active_scenario.model_dump(mode="json")},
             ),
         )
-        state = build_initial_state(world_id, active_scenario)
+        state = build_initial_state(selected_world_id, active_scenario)
         with self._repository.transaction():
+            if self._repository.get_world(selected_world_id) is not None:
+                raise WorldDomainError(f"world {selected_world_id} already exists")
             self._repository.create_world(world, state)
         return world
 
@@ -185,7 +197,16 @@ class SimulationService:
                 None,
             )
             if completed is not None:
-                return CycleStatistics.model_validate(thaw_value(completed.data))
+                recorded = CycleStatistics.model_validate(thaw_value(completed.data))
+                return compute_statistics(
+                    state,
+                    scenario,
+                    events=recorded.events,
+                    births=recorded.births,
+                    deaths=recorded.deaths,
+                    predation_deaths=recorded.predation_deaths,
+                    extinctions=recorded.extinctions,
+                )
         return compute_statistics(state, scenario)
 
     def _scenario_from_world(self, world: World) -> SimulationScenario:

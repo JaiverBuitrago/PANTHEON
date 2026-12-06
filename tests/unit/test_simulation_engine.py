@@ -3,6 +3,8 @@
 import json
 from uuid import UUID, uuid5
 
+import pytest
+
 from pantheon.simulation.engine import EcosystemEngine, EngineResult
 from pantheon.simulation.models import (
     RegionConfig,
@@ -240,6 +242,63 @@ def test_same_seed_and_sequence_are_deterministic() -> None:
     assert first_json == second_json
 
 
+def test_entity_loading_is_independent_of_input_order() -> None:
+    active = scenario(grass(), deer(), seed=99)
+    initial = build_initial_state(WORLD_ID, active)
+    sqlite_ordered_entities = {
+        entity.entity_id: entity
+        for entity in sorted(initial.entities.values(), key=lambda item: str(item.entity_id))
+    }
+    reordered = WorldState(
+        world_id=initial.world_id,
+        cycle=initial.cycle,
+        entities=sqlite_ordered_entities,
+        resources=initial.resources,
+        version=initial.version,
+    )
+
+    expected_state, expected_result = advance(initial, active)
+    actual_state, actual_result = advance(reordered, active)
+
+    assert actual_state.model_dump_json() == expected_state.model_dump_json()
+    assert [event.model_dump_json() for event in actual_result.events] == [
+        event.model_dump_json() for event in expected_result.events
+    ]
+
+
+def test_population_with_a_missing_region_is_rejected() -> None:
+    active = scenario(grass(), deer())
+    initial = build_initial_state(WORLD_ID, active)
+    broken = WorldState(
+        world_id=initial.world_id,
+        cycle=initial.cycle,
+        entities={
+            entity_id: entity
+            for entity_id, entity in initial.entities.items()
+            if entity.kind != "region"
+        },
+        resources=initial.resources,
+        version=initial.version,
+    )
+
+    with pytest.raises(ValueError, match="references unknown region"):
+        advance(broken, active)
+
+
+def test_initial_state_has_consistent_regional_and_global_metrics() -> None:
+    active = scenario(grass(), deer())
+    state = build_initial_state(WORLD_ID, active)
+    regions = [entity for entity in state.entities.values() if entity.kind == "region"]
+
+    assert sum(int(region.attributes["wildlife"]) for region in regions) == int(
+        state.resources["wildlife"].quantity
+    )
+    assert sum(float(region.attributes["vegetation"]) for region in regions) == float(
+        state.resources["vegetation"].quantity
+    )
+    assert all(int(region.attributes["wildlife"]) > 0 for region in regions)
+
+
 def test_statistics_are_derived_from_the_current_state() -> None:
     active = scenario(grass(), deer())
     state = build_initial_state(WORLD_ID, active)
@@ -252,4 +311,9 @@ def test_statistics_are_derived_from_the_current_state() -> None:
     assert stats.total_vegetation > 0
     assert stats.total_water > 0
     assert stats.species_count == 2
+    assert stats.total_fauna == 10
+    assert stats.total_population == 10
+    assert stats.aggregated_population == 10
+    assert stats.individual_population == 0
+    assert stats.total_vegetation == float(state.resources["vegetation"].quantity)
     assert {item.species_id for item in stats.populations} == {"grass", "deer"}
